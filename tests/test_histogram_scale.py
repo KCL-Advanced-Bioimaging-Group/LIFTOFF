@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+from PySide6.QtWidgets import QToolButton
 from pytestqt.qtbot import QtBot
 
 from leica_flim_converter import gui_plot
@@ -15,6 +16,38 @@ from leica_flim_converter.gui_helpers import (
     _histogram_log_bounds,
 )
 from leica_flim_converter.gui_plot import HistogramPlot
+
+
+def test_compact_plot_keeps_full_legend_and_marker_area(qtbot: QtBot) -> None:
+    """Keep the curve and full ROI legend available in compact mode."""
+    plot = HistogramPlot()
+    qtbot.addWidget(plot)
+    counts = np.arange(1, 65, dtype=np.uint64)
+    labels = [f"ROI {index}" for index in range(1, 41)]
+    plot.resize(530, 270)
+    plot.numbered_roi_legend_visible = True
+    plot.set_series([(label, counts, QColor("blue")) for label in labels])
+    plot.show()
+    qtbot.waitUntil(lambda: plot.minimumHeight() > 0)
+    plot.resize(plot.width(), plot.minimumHeight())
+    plot.grab()
+    legend = plot.findChild(QToolButton, "roiLegendButton")
+    assert legend is not None and legend.isVisible()
+    assert plot.rect().contains(legend.geometry())
+    menu = legend.menu()
+    assert menu is not None
+    menu.aboutToShow.emit()
+    assert [action.text() for action in menu.actions()] == labels
+
+    layout = getattr(plot, "_last_histogram_layout", {})
+    left, top, right, bottom = layout["panels"][0]["plotRect"]
+    assert bottom - top >= 72
+    assert getattr(plot.reflection, "_areas", [])[0][1] == QRectF(
+        left, top, right - left, bottom - top
+    )
+    plot.resize(plot.width(), 600)
+    plot.grab()
+    assert not legend.isVisible()
 
 
 def test_logarithmic_spacing_preserves_time_bins_and_counts() -> None:

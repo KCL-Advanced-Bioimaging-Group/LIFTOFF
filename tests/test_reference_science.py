@@ -135,7 +135,4 @@ def test_complete_histogram_parity(
         cube.counts.sum(axis=(1, 2), dtype=np.uint64).tolist()
         == expected["microtime"]
     )
-    assert [
-        cube.spatial_transform,
-        cube.spatial_alignment_confirmed,
-    ] == expected["alignment"]
+    assert cube.spatial_transform == expected["alignment"][0]

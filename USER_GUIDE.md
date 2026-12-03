@@ -1,4 +1,4 @@
-# Using Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.3
+# Using Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.4
 
 Open one or more LIF files with **Open LIF files**, drag files into the window, or add
 more files to the current session. Acquisitions are grouped under their source
@@ -11,6 +11,9 @@ Select an acquisition. For acquisitions with several recorded pairs, use the
 to enable its emission choices, then expand its row to see additional emissions.
 The plane selector and previous and next buttons keep the views on the same
 T/Z plane. Previews use native timing bins independently of export binning.
+
+The workspace and export dialogs fit the available screen area. On compact
+displays, the preview layout keeps the histograms accessible as the window resizes.
 
 Excitation and emission wavelength labels use whole nanometres throughout,
 for example **566–630 nm**. PTU and ICS metadata retain the original source
@@ -39,10 +42,11 @@ zero-count bins. Its tick labels use index notation (10, 10², 10³, and so on).
 Switching scales changes only the graph display; photon
 counts, the **Time bins** x-axis, and exported data remain unchanged.
 
-A single graph has no channel subtitle. When several graphs are displayed,
-each has a single-line channel or tile title. **Clear** is immediately to the
-right of **Auto-detect reflection peak**, and **Combine all ROIs** is below,
-right-aligned with **Clear**.
+A single graph has no channel subtitle. Multiple graphs have channel or tile
+titles and appear in up to four columns. Scroll within the graphs to see
+additional rows. **Log scale**, **Combine all ROIs** and, for mosaics,
+**Separate graphs by tile** share the top control row when space permits.
+**Clear** is immediately to the right of **Auto-detect reflection peak**.
 
 Click **Auto-detect reflection peak**, below **Log scale**, to mark a late
 secondary rise in the decay summed over **all pixels** in the image, even
@@ -170,11 +174,17 @@ Their macrotime is reconstructed from the raster acquisition; see the scientific
 contracts before interpreting it as a hardware timestamp. Partial acquisitions
 export only indexed data and record the actual and nominal row counts.
 
-LAS X Navigator mosaics open as a labelled matrix of separate tiles. For
-example, **R1 (4)** in **HCC1954 mS3-mitoPyr-ShadowR.lif** shows a 2 × 2 matrix,
+LAS X Navigator mosaics open as a matrix of separate tiles, with row labels
+along the left edge and column labels along the top. For example, **R1 (4)**
+in **HCC1954 mS3-mitoPyr-ShadowR.lif** shows a 2 × 2 matrix,
 with each tile retaining its 1024 × 1024 pixels. The matrix follows the
 recorded stage positions, including scans stored in a snake pattern. It is
 an unstitched view; overlapping image areas are retained in each tile.
+
+Within each tile or standalone image, supported recorded FLIM orientation
+settings align the preview, pixel inspection, ROIs and the ICS export. LIFTOFF
+reports unresolved orientation and strong disagreement with the linked Leica
+intensity image. The ICS JSON sidecar records the transform and any warning.
 
 By default, one photon-arrival graph pools counts across the whole mosaic.
 Use **Separate graphs by tile**, beside **Combine all ROIs**, to show an
@@ -184,9 +194,9 @@ keep separate graphs and their own timing calibration in either mode.
 
 With no active ROI or pixel inspection, graphs show **All Pixels**: the
 whole mosaic in combined mode, or each corresponding tile in separate mode.
-Hovering a tile pixel inspects that pixel; other separate tile graphs retain
-their all-pixel counts. Moving into a tile heading, a gap, the surrounding
-black margin, or outside the image viewer restores the default graphs.
+Hovering a tile pixel inspects that pixel, while other separate tile graphs
+retain their all-pixel counts. Moving into a row or column label, a gap, the
+surrounding black margin, or outside the image viewer restores the default graphs.
 Activated ROIs retain priority over pixel hovering.
 
 Pixel inspection and ROIs use the corresponding tile's counts. An ROI may

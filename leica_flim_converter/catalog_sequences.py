@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mmap
+import re
 import struct
 import xml.etree.ElementTree as ET
 from dataclasses import replace
@@ -16,7 +17,12 @@ from .catalog_detectors import (
 )
 from .catalog_timing import read_timing
 from .dataset import DatasetInfo
-from .spatial_metadata import voxel_calibration
+from .spatial_metadata import (
+    RAW_ORIENTATION_FIELDS,
+    RecordedOrientation,
+    raw_image_orientation,
+    voxel_calibration,
+)
 
 
 def _frame_ranges(
@@ -151,13 +157,24 @@ def attach_detector_metadata(
     """Bind detector calibration independently of storage grammar."""
     raw = raw_sequence_root(context)
     if raw is None:
+        if re.search(rf"<(?:{'|'.join(RAW_ORIENTATION_FIELDS)})\b", context):
+            return replace(
+                dataset,
+                recorded_orientation=RecordedOrientation(
+                    issue="FLIM orientation metadata could not be read."
+                ),
+            )
         return dataset
     sequences = raw.findall("Sequence/SequenceItem")
     if not 0 <= dataset.sequence_index < len(sequences):
         timing = read_timing(
             raw, ET.Element("SequenceItem"), ET.Element("Detectors"), context
         )
-        return replace(dataset, acquisition_timing=timing)
+        return replace(
+            dataset,
+            acquisition_timing=timing,
+            recorded_orientation=raw_image_orientation(raw, dataset),
+        )
     sequence = sequences[dataset.sequence_index]
     detector = next(
         (
@@ -184,6 +201,9 @@ def attach_detector_metadata(
         laser_frequency_hz=timing.laser_frequency.value,
         detector_dead_time_s=positive_number(detector.findtext("DeadTime")),
         detector_data_type=detector.findtext("DataType"),
+    )
+    scoped = replace(
+        scoped, recorded_orientation=raw_image_orientation(raw, scoped)
     )
     if dataset.sequence_count <= 1:
         return scoped

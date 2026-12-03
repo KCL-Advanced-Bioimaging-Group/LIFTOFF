@@ -5,9 +5,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtGui import (
+    QCursor,
+    QGuiApplication,
+    QKeySequence,
+    QPalette,
+    QShortcut,
+)
+from PySide6.QtWidgets import QFrame, QLabel
 
+from .gui_buttons import TextButton
 from .gui_models import connect_signal
 
 if TYPE_CHECKING:
@@ -21,7 +28,7 @@ class ManualReflectionPlacement:
         self.markers = markers
         self.active = False
         self.pending: tuple[GraphKey, float] | None = None
-        self.button = QPushButton(
+        self.button = TextButton(
             "Manually-detect reflection peak", markers.plot
         )
         self.button.setObjectName("manuallyDetectReflectionPeakButton")
@@ -42,10 +49,11 @@ class ManualReflectionPlacement:
         self.prompt.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents
         )
-        self.prompt.setStyleSheet(
-            "QLabel { background: #fffbd6; color: #111111; "
-            "border: 1px solid #868686; padding: 6px 8px; }"
-        )
+        self.prompt.setBackgroundRole(QPalette.ColorRole.ToolTipBase)
+        self.prompt.setForegroundRole(QPalette.ColorRole.ToolTipText)
+        self.prompt.setAutoFillBackground(True)
+        self.prompt.setFrameShape(QFrame.Shape.Box)
+        self.prompt.setMargin(6)
         self.prompt.hide()
         self.timer = QTimer(markers)
         self.timer.setInterval(25)

@@ -138,10 +138,11 @@ def test_matrix_channels_planes_and_hover(tmp_path, qtbot, monkeypatch, mode):
             _assert_defaults(window)
             for target in panels:
                 _assert_pixel(window, target)
+                gap = max(4, target["dataset"].width // 128)
                 _move_to_image(
                     window,
                     target["composite_x"] + 2.5,
-                    target["composite_y"] + 0.5,
+                    target["composite_y"] + target["header_height"] - gap / 2,
                 )
                 _assert_defaults(window)
             _assert_pixel(window, panels[-1])

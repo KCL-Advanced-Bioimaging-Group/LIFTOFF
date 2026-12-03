@@ -154,6 +154,8 @@ def rebin_cube(
         spatial_alignment_correlation=cube.spatial_alignment_correlation,
         spatial_alignment_absolute_error=cube.spatial_alignment_absolute_error,
         spatial_alignment_confirmed=cube.spatial_alignment_confirmed,
+        spatial_orientation_source=cube.spatial_orientation_source,
+        spatial_orientation_warning=cube.spatial_orientation_warning,
         source_dataset_key=cube.source_dataset_key,
         linear_plane=cube.linear_plane,
         time_grid=grid,
@@ -307,6 +309,8 @@ def _sidecar(
         "eventStreamMinusIntensity": cube.event_difference,
         "spatialAlignment": {
             "transformApplied": cube.spatial_transform,
+            "orientationSource": cube.spatial_orientation_source,
+            "warning": cube.spatial_orientation_warning,
             "correlationWithLinkedIntensity": (
                 cube.spatial_alignment_correlation
             ),

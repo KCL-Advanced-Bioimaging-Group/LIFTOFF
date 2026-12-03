@@ -102,13 +102,25 @@ low-level decoder contract remains available for historical regression evidence;
 the GUI and calibrated exports explicitly request the physical timing grid.
 
 Histogram accumulation checks uint16 promotion and uint32 overflow before
-publishing counts. Summaries and ROI accumulation use uint64. The spatial
-alignment safeguard compares the eight square-image transforms with the linked
-intensity reference, requires strong correlation and error reduction, and rejects
-ambiguous improvements. A partial/incomplete reference does not force an
-unverified orientation. Sidecars distinguish confirmed alignment from inferred
-axis order; golden tests compare the entire spatial histogram array, not only
-its sum.
+publishing counts. Summaries and ROI accumulation use uint64. The acquisition's
+FLIM `RawData` pixel orientation takes precedence where the decoder mapping
+has been validated. Three false flags preserve encoded orientation. For square
+LMSRAW PulseVersion2 images, `SwapImageXY=true`, `InvertImageX=false` and
+`InvertImageY=true` map to a clockwise quarter-turn. The mapping applies to
+the complete histogram cube, including pixels used for hover, ROI and ICS.
+Navigator grid flags specify tile placement independently.
+
+Spatial verification uses the corresponding unmerged Leica intensity plane.
+The check compares each image's fraction of photons per pixel so differences
+in selected photon totals do not drive the orientation decision. A severe
+mismatch means that more than half the normalized photon mass differs by
+location. Only with absent orientation flags and a severe mismatch may the
+decoder infer a transform, and only if exactly one shape-preserving transform
+matches the reference pixel pattern up to a uniform scale. Missing metadata
+with a severe mismatch, unsupported flag records, and severe disagreement with
+a recorded mapping are surfaced as orientation warnings. ICS sidecars retain
+the transform, its source, any warning and the reference comparison. Golden
+tests compare the entire spatial histogram array, not only its sum.
 
 Reflection intervals are initially visual annotations. Detection uses the sum over
 all spatial pixels of each recorded channel, irrespective of the pixel or ROI

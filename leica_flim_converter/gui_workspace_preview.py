@@ -44,6 +44,7 @@ class WorkspacePreview(WorkspaceState):
         self.block_list.setEnabled(False)
         self.plane_controls.setEnabled(False)
         self.decode_started = perf_counter()
+        self._set_decoder_time("0.0 s elapsed")
         self.timer.start(100)
         info = native_decoder_info()
         self.backend_label.setText(
@@ -133,19 +134,17 @@ class WorkspacePreview(WorkspaceState):
         if not group and failed is not None:
             group = (failed,)
         fields = getattr(self, "fields", {})
-        failure_values = {
-            "Histogram cube": "Not loaded",
-            "Decoder": f"Failed: {reason}",
-            "Decode time": "Not available",
-        }
-        for name, value in failure_values.items():
-            label = fields.get(name)
-            if label is None:
-                continue
-            label.setText(value)
-            label.setToolTip(reason)
-            if name == "Decoder":
-                label.setWordWrap(True)
+        histogram_field = fields.get("Histogram cube")
+        if histogram_field is not None:
+            histogram_field.setText("Not loaded")
+            histogram_field.setToolTip(reason)
+        self.backend_label.setText(
+            "Decoder: cancelled"
+            if reason == "Cancelled"
+            else "Decoder: failed"
+        )
+        self.backend_label.setToolTip(reason)
+        self._set_decoder_time("not available")
         photons = fields.get("Photons")
         if photons is not None and group:
             valid_counts = getattr(self, "_channel_valid_counts", {})
@@ -227,28 +226,21 @@ class WorkspacePreview(WorkspaceState):
             "numeric ICS exports use a power-of-two native window "
             "calculated from the repetition rate."
         )
-        self.fields["Decoder"].setText(cube.backend)
         self.fields["Threads"].setText(str(cube.thread_count))
-        self.fields["Decode time"].setText(f"{cube.elapsed_seconds:.3f} s")
+        self._set_decoder_time(f"{cube.elapsed_seconds:.3f} s")
         residual = (
             f" | intensity difference {cube.event_difference:+,}"
             if cube.event_difference not in (None, 0)
             else ""
         )
+        status = f"Ready: {cube.events:,} photons{residual}" + (
+            f" | {cube.overflow_events:,} outside arrival window"
+            if cube.overflow_events
+            else ""
+        )
+        warning = cube.spatial_orientation_warning
         self.status_label.setText(
-            "Ready: "
-            f"{cube.events:,}"
-            " photons | "
-            f"{cube.backend}"
-            " decoder | "
-            f"{cube.elapsed_seconds:.3f}"
-            " s"
-            f"{residual}"
-            + (
-                f" | {cube.overflow_events:,} outside arrival window"
-                if cube.overflow_events
-                else ""
-            )
+            f"Orientation warning. {warning} | {status}" if warning else status
         )
         self.histogram.set_histogram(
             summary="Move over the image or drag an ROI"

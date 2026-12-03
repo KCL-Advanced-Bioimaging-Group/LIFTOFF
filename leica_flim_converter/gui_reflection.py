@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PySide6.QtCore import QEvent, QLineF, QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel
 
+from .gui_buttons import TextButton
 from .gui_helpers import _draw_histogram_curves, _histogram_values_2
 from .gui_models import connect_signal
 from .gui_mosaic_graphs import combined_mosaic_graphs
@@ -29,7 +30,7 @@ def _draw_simulated_counts(
     """Draw one unconnected dot per simulated native-bin count."""
     lower, upper = log_bounds or (0, 1)
     painter.save()
-    painter.setClipRect(rectangle)
+    painter.setClipRect(rectangle, Qt.ClipOperation.IntersectClip)
     painter.setPen(Qt.PenStyle.NoPen)
     for _label, values, color in series:
         values = np.asarray(values).reshape(-1)
@@ -70,7 +71,7 @@ class ReflectionMarkers(QObject):
         self._areas: list[tuple[GraphKey, QRectF]] = []
         self._drag: tuple[GraphKey, int, QRectF] | None = None
         self._context: tuple | None = None
-        self.detect_button = QPushButton("Auto-detect reflection peak", plot)
+        self.detect_button = TextButton("Auto-detect reflection peak", plot)
         self.detect_button.setObjectName("autoDetectReflectionPeakButton")
         self.detect_button.setToolTip(
             "Find a rise-and-fall in the all-pixels log decay using "
@@ -80,13 +81,12 @@ class ReflectionMarkers(QObject):
             "Drag the black boundaries to adjust the grey region. "
             "Markers only affect the display."
         )
-        self.clear_button = QPushButton("Clear", plot)
+        self.clear_button = TextButton("Clear", plot)
         self.clear_button.setObjectName("clearReflectionPeakButton")
         self.clear_button.setToolTip("Remove the reflection peak markers")
         self.clear_button.setEnabled(False)
         self.status = QLabel(plot)
         self.status.setObjectName("reflectionPeakStatus")
-        self.status.setStyleSheet("color: #65707c;")
         self.manual = ManualReflectionPlacement(self)
         self.manual_button = self.manual.button
         connect_signal(self.detect_button.clicked, self.auto_detect)
@@ -154,6 +154,8 @@ class ReflectionMarkers(QObject):
 
     def graph_at(self, point: QPointF) -> tuple[GraphKey, QRectF] | None:
         """Identify a usable plot area, excluding margins."""
+        if not self.plot.graph_viewport.contains(point):
+            return None
         return next(
             (
                 (key, rectangle)
@@ -293,7 +295,8 @@ class ReflectionMarkers(QObject):
             + bounds[1] / max(1, key[2] - 1) * rectangle.width()
         )
         painter.setClipRect(
-            QRectF(x0, rectangle.top(), x1 - x0, rectangle.height())
+            QRectF(x0, rectangle.top(), x1 - x0, rectangle.height()),
+            Qt.ClipOperation.IntersectClip,
         )
         _draw_histogram_curves(
             painter,
@@ -321,7 +324,9 @@ class ReflectionMarkers(QObject):
             for value in bounds
         )
         painter.save()
-        painter.setClipRect(rectangle.adjusted(-1, 0, 1, 0))
+        painter.setClipRect(
+            rectangle.adjusted(-1, 0, 1, 0), Qt.ClipOperation.IntersectClip
+        )
         if len(positions) == 2:
             painter.fillRect(
                 QRectF(
@@ -342,6 +347,8 @@ class ReflectionMarkers(QObject):
     def _nearest_line(
         self, event: QMouseEvent
     ) -> tuple[GraphKey, int, QRectF] | None:
+        if not self.plot.graph_viewport.contains(event.position()):
+            return None
         candidates = []
         for key, rectangle in self._areas:
             if key not in self.regions or rectangle.width() <= 0:

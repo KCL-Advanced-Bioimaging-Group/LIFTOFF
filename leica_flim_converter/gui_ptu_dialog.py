@@ -117,7 +117,6 @@ class PtuExportDialog(ExportTableMixin):
             "Neither restores the original individual photon timestamps."
         )
         timing_note.setWordWrap(True)
-        timing_note.setStyleSheet("color:#53616e")
         layout.addWidget(timing_note)
         connect_signal(
             self.export_reflection.checkbox.toggled, self._selection_changed

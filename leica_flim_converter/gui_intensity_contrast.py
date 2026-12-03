@@ -5,14 +5,16 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QMenu, QSizePolicy, QVBoxLayout, QWidget
 
+from .gui_buttons import TextButton
 from .gui_helpers import _compose_channel_images_2
 from .gui_intensity_levels import IntensityDistribution, render_intensity
 from .gui_models import connect_signal
 
 _PLOT_LEFT_MARGIN = 28
 _PLOT_RIGHT_MARGIN = 10
+_CHART_HEIGHT = 112
 
 
 class IntensityContrast(QWidget):
@@ -22,7 +24,9 @@ class IntensityContrast(QWidget):
         super().__init__(canvas)
         self.hide()
         self.canvas = canvas
-        self.setFixedHeight(140)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         self.setMouseTracking(True)
         self.intensities: list[np.ndarray] = []
         self.panels: list[dict] | None = None
@@ -33,7 +37,7 @@ class IntensityContrast(QWidget):
         self.active_index = 0
         self.dragging: int | None = None
         self.generation = 0
-        self.log_scale_button = QPushButton("Log scale", self)
+        self.log_scale_button = TextButton("Log scale", self)
         self.log_scale_button.setObjectName("intensityLogScaleButton")
         self.log_scale_button.setCheckable(True)
         self.log_scale_button.setToolTip(
@@ -42,6 +46,11 @@ class IntensityContrast(QWidget):
         )
         connect_signal(
             self.log_scale_button.toggled, lambda _checked: self.update()
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, _CHART_HEIGHT, _PLOT_RIGHT_MARGIN, 4)
+        layout.addWidget(
+            self.log_scale_button, alignment=Qt.AlignmentFlag.AlignRight
         )
         self.setToolTip(
             "Drag the boundaries to adjust contrast; right-click to reset "
@@ -159,7 +168,7 @@ class IntensityContrast(QWidget):
     def paintEvent(self, _event):  # noqa: N802
         """Draw a horizontal brightness curve for each image."""
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f4f4f4"))
+        painter.fillRect(self.rect(), self.palette().window())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for index, frequencies in enumerate(self.distributions):
             self._draw_curve(painter, index, frequencies)
@@ -167,9 +176,11 @@ class IntensityContrast(QWidget):
 
     def _draw_curve(self, painter, index, distribution) -> None:
         rect = self.plot_rect(index)
+        painter.fillRect(rect, QColor("#f4f4f4"))
         painter.setPen(QPen(QColor("#9aa6b2"), 1))
         painter.drawRect(rect)
-        painter.setPen(QColor("#33424f"))
+        text_color = self.palette().windowText().color()
+        painter.setPen(text_color)
         low, high = distribution.axis_limits()
         self._draw_ticks(painter, rect, low, high)
         path = QPainterPath()
@@ -205,7 +216,7 @@ class IntensityContrast(QWidget):
             x = rect.left() + (value - low) / (high - low) * rect.width()
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
         black_level, white_level = self.levels[index]
-        painter.setPen(Qt.GlobalColor.black)
+        painter.setPen(text_color)
         painter.save()
         painter.translate(
             rect.left() - _PLOT_LEFT_MARGIN / 2, rect.center().y()
@@ -257,15 +268,6 @@ class IntensityContrast(QWidget):
                 for box, label in ticks:
                     painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
                 return
-
-    def resizeEvent(self, event):  # noqa: N802
-        """Keep the scale toggle below the intensity histograms."""
-        super().resizeEvent(event)
-        button = self.log_scale_button
-        button.resize(button.sizeHint().width() + 12, 24)
-        button.move(
-            max(0, self.width() - button.width() - 10), self.height() - 28
-        )
 
     def _select_graph(self, point) -> bool:
         for index in range(len(self.groups)):

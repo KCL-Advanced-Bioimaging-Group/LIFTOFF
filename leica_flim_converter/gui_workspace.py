@@ -217,7 +217,6 @@ class MainWindow(
         self.histogram.set_histogram()
         self._set_empty()
         self.status_label.setText("Ready")
-        self.backend_label.setText("Decoder: not loaded")
         self.export_button.setEnabled(False)
         self.ptu_export_button.setEnabled(False)
 
@@ -267,6 +266,8 @@ class MainWindow(
     def _set_empty(self) -> None:
         self.workspace.hide()
         self.placeholder.show()
+        self.backend_label.setText("Decoder: not loaded")
+        self._set_decoder_time()
         self.progress.setValue(0)
 
     def open_files(self) -> None:
@@ -775,7 +776,7 @@ class MainWindow(
         self._hide_redundant_details_2()
 
     def _update_elapsed(self) -> None:
-        self.fields["Decode time"].setText(
+        self._set_decoder_time(
             f"{perf_counter() - self.decode_started:.1f} s elapsed"
         )
 

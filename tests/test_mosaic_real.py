@@ -80,3 +80,7 @@ def test_supplied_tile_ics(navigator: DatasetInfo, tmp_path: Path) -> None:
         assert metadata["mosaic"]["tileIndexZeroBased"] == index
         assert metadata["plane"]["encodedRowCount"] == 122880
         assert metadata["sourceStorage"]["frameRepetitionsPerPlane"] == 120
+        alignment = metadata["spatialAlignment"]
+        assert alignment["transformApplied"] == "rotate_90_clockwise"
+        assert alignment["orientationSource"] == "RawData orientation flags"
+        assert alignment["warning"] is None

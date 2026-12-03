@@ -47,6 +47,8 @@ class HistogramCube:
     time_grid: TimeGrid | None = None
     reflection_excluded_events: int = 0
     reflection_processing: dict | None = None
+    spatial_orientation_source: str | None = None
+    spatial_orientation_warning: str | None = None
 
     @property
     def intensity(self) -> np.ndarray:
@@ -258,72 +260,91 @@ def _linked_intensity(
 def align_cube_to_linked_intensity(
     cube: HistogramCube, dataset: DatasetInfo, linear_plane: int | None = None
 ) -> HistogramCube:
-    """Align encoded axes to Leica's linked intensity image when
-    unambiguous.
+    """Apply recorded orientation and check the linked Leica image."""
+    recorded = dataset.recorded_orientation
+    if recorded is not None:
+        cube.spatial_orientation_warning = recorded.issue
+        if recorded.transform is not None:
+            cube.spatial_transform = recorded.transform
+            cube.counts = _transform_cube(cube.counts, recorded.transform)
+            cube.spatial_orientation_source = "RawData orientation flags"
+            cube.spatial_alignment_confirmed = True
 
-    Some Leica acquisitions store FLIM row/pixel axes in a rotated
-    orientation. The linked intensity payload is the only file-local
-    spatial oracle.  Apply a dihedral transform only when it preserves
-    the declared shape, correlates at least 0.95, and reduces absolute
-    pixel error by at least 90%.  Symmetric or low-information images
-    therefore remain unchanged.
-    """
     reference_values = _linked_intensity(dataset, linear_plane)
-    if reference_values is None:
-        return cube
-    if not np.all(np.isfinite(reference_values)) or np.any(
-        reference_values < 0
-    ):
-        return cube
-    reference = np.rint(reference_values).astype(np.int64)
-    encoded = cube.intensity
-    candidates = []
-    for name, view in _spatial_views(encoded):
-        if view.shape != reference.shape:
-            continue
-        residual = view.astype(np.int64) - reference
-        absolute_error = int(np.abs(residual).sum(dtype=np.uint64))
-        if np.array_equal(view, reference):
-            correlation = 1.0
-        else:
-            encoded_std = float(np.std(view, dtype=np.float64))
-            reference_std = float(np.std(reference, dtype=np.float64))
-            correlation = (
-                float(np.corrcoef(view.ravel(), reference.ravel())[0, 1])
-                if encoded_std and reference_std
-                else -1.0
-            )
-            if not np.isfinite(correlation):
-                correlation = -1.0
-        candidates.append((absolute_error, -correlation, name, correlation))
-    if not candidates:
-        return cube
-    identity = next(
-        (item for item in candidates if item[2] == "identity"), None
-    )
-    best = min(candidates)
-    selected = identity or best
     if (
-        identity is not None
-        and best[2] != "identity"
-        and (best[3] >= 0.95)
-        and (best[0] < identity[0])
-        and (best[0] * 10 <= identity[0])
+        reference_values is None
+        or not np.all(np.isfinite(reference_values))
+        or np.any(reference_values < 0)
     ):
-        selected = best
-        cube.counts = _transform_cube(cube.counts, best[2])
-    cube.spatial_transform = selected[2]
-    cube.spatial_alignment_correlation = selected[3]
-    cube.spatial_alignment_absolute_error = selected[0]
-    alternatives = [item for item in candidates if item[2] != selected[2]]
-    runner_up = min(alternatives) if alternatives else None
-    cube.spatial_alignment_confirmed = (
-        selected[3] >= 0.95
-        and runner_up is not None
-        and (selected[0] < runner_up[0])
-        and (selected[0] * 10 <= runner_up[0])
+        return cube
+    reference = np.rint(reference_values).astype(np.uint64)
+    projection = cube.intensity
+    if projection.shape != reference.shape:
+        return cube
+    if _severe_spatial_mismatch(projection, reference):
+        if recorded is None:
+            projection = _infer_spatial_orientation(
+                cube, projection, reference
+            )
+        elif recorded.transform is not None:
+            cube.spatial_alignment_confirmed = False
+            cube.spatial_orientation_warning = (
+                "The recorded FLIM orientation strongly disagrees with "
+                "Leica's linked intensity. The viewer uses the recorded "
+                "coordinates."
+            )
+    difference = projection.astype(np.int64) - reference.astype(np.int64)
+    cube.spatial_alignment_absolute_error = int(
+        np.abs(difference).sum(dtype=np.uint64)
     )
+    if np.array_equal(projection, reference):
+        cube.spatial_alignment_correlation = 1.0
+    elif np.ptp(projection) and np.ptp(reference):
+        cube.spatial_alignment_correlation = float(
+            np.corrcoef(projection.ravel(), reference.ravel())[0, 1]
+        )
+    else:
+        cube.spatial_alignment_correlation = -1.0
     return cube
+
+
+def _severe_spatial_mismatch(
+    projection: np.ndarray, reference: np.ndarray
+) -> bool:
+    """Test whether over half the normalized photon mass must move."""
+    if not np.ptp(projection) or not np.ptp(reference):
+        return False
+    projection_fraction = projection / projection.sum(dtype=np.float64)
+    reference_fraction = reference / reference.sum(dtype=np.float64)
+    return bool(np.abs(projection_fraction - reference_fraction).sum() > 1)
+
+
+def _infer_spatial_orientation(
+    cube: HistogramCube, projection: np.ndarray, reference: np.ndarray
+) -> np.ndarray:
+    """Infer a unique exact spatial pattern up to count scaling."""
+    encoded_pattern = projection // np.gcd.reduce(projection.ravel())
+    reference_pattern = reference // np.gcd.reduce(reference.ravel())
+    matches = [
+        name
+        for name, view in _spatial_views(encoded_pattern)
+        if np.array_equal(view, reference_pattern)
+    ]
+    cube.spatial_orientation_warning = (
+        "FLIM orientation metadata is missing and Leica's linked intensity "
+        "strongly disagrees with the decoded coordinates."
+    )
+    if len(matches) != 1:
+        return projection
+    transform = matches[0]
+    cube.counts = _transform_cube(cube.counts, transform)
+    cube.spatial_transform = transform
+    cube.spatial_orientation_source = "linked Leica intensity (inferred)"
+    cube.spatial_orientation_warning = (
+        "FLIM orientation metadata is missing. The viewer inferred "
+        "orientation from Leica's linked intensity."
+    )
+    return dict(_spatial_views(projection))[transform]
 
 
 def decode_histogram_cube_python(

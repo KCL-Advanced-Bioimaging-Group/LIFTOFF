@@ -307,7 +307,7 @@ def _draw_histogram_axes_2(
     painter.drawLine(left, top, left, bottom)
     painter.drawLine(left, bottom, right, bottom)
     painter.setFont(QFont("Arial", 8))
-    painter.setPen(QColor("#53616e"))
+    painter.setPen(plot.palette().windowText().color())
     if plot.logarithmic_scale:
         lower, upper = log_bounds or _histogram_log_bounds((values,), maximum)
         decades = upper - lower
@@ -327,7 +327,8 @@ def _draw_histogram_axes_2(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             f"{maximum:,}",
         )
-    painter.setFont(QFont("Arial", 8))
+    axis_font = QFont("Arial", 8)
+    painter.setFont(axis_font)
     painter.drawText(
         QRectF(left - 12, bottom + 4, 24, 17),
         Qt.AlignmentFlag.AlignCenter,
@@ -344,74 +345,86 @@ def _draw_histogram_axes_2(
         x_axis_label or plot.histogram_x_axis_label(),
     )
     painter.save()
+    caption = "Photon counts"
+    height = bottom - top
+    metrics = QFontMetrics(axis_font)
+    caption_height = (
+        2 * metrics.height() + 2
+        if metrics.horizontalAdvance(caption) > height
+        else 18
+    )
     painter.translate(left_edge + 11, (top + bottom) / 2.0)
     painter.rotate(-90)
     painter.drawText(
-        QRectF(-(bottom - top) / 2.0, -9, bottom - top, 18),
-        Qt.AlignmentFlag.AlignCenter,
-        "Photon counts",
+        QRectF(-height / 2, -caption_height / 2, height, caption_height),
+        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+        caption,
     )
     painter.restore()
 
 
 def _draw_histogram_header_2(painter, plot, scope):
-    painter.setPen(QColor("#1f2933"))
+    width = max(0, plot.controls_left - 22)
+    painter.setPen(plot.palette().windowText().color())
     painter.setFont(QFont("Arial", 10, QFont.Weight.DemiBold))
     painter.drawText(
-        QRectF(16, 7, max(0, plot.width() - 32), 20),
+        QRectF(16, 7, width, 20),
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        "Pixel Photon-Arrival Histograms",
+        painter.fontMetrics().elidedText(
+            "Pixel Photon-Arrival Histograms",
+            Qt.TextElideMode.ElideRight,
+            width,
+        ),
     )
     painter.setFont(QFont("Arial", 9))
     painter.drawText(
-        QRectF(16, 29, max(0, plot.width() - 32), 18),
+        QRectF(16, 29, width, 18),
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        scope,
+        painter.fontMetrics().elidedText(
+            scope, Qt.TextElideMode.ElideRight, width
+        ),
     )
 
 
-def _numbered_legend_rows_2(painter, plot, series):
-    if not getattr(plot, "numbered_roi_legend_visible", False):
-        return []
-
+def _histogram_legend_rows(series, metrics, available):
     def legend_key(entry):
         """Compute legend key."""
         label = str(entry[0])
         match = re.search("(\\d+)", label)
         return (0, int(match.group(1))) if match else (1, label.casefold())
 
-    entries = sorted(series, key=legend_key)
-    if not entries:
-        return []
-    painter.setFont(QFont("Arial", 8))
-    metrics = painter.fontMetrics()
-    available = max(120, plot.width() - 185)
-    rows = [[]]
+    rows = []
     used = 0
-    for entry in entries:
+    for entry in sorted(series, key=legend_key):
         label = str(entry[0])
         item_width = 16 + metrics.horizontalAdvance(label) + 14
-        if rows[-1] and used + item_width > available:
+        if not rows or used + item_width > available:
             rows.append([])
             used = 0
         rows[-1].append((entry, item_width))
         used += item_width
+    return rows
+
+
+def _draw_histogram_legend(painter, rows, right, top, height, foreground):
     for row_index, row in enumerate(rows):
         row_width = sum((item_width for _entry, item_width in row))
-        x = plot.width() - 16 - row_width
-        y = plot.histogram_content_top() + row_index * 18
+        x = right - row_width
+        y = top + row_index * height
         for entry, item_width in row:
             label, _values, color = entry
+            painter.fillRect(
+                QRectF(x, y + height // 2 - 3, 12, 6), Qt.GlobalColor.white
+            )
             painter.setPen(QPen(QColor(color), 2.2))
-            painter.drawLine(x, y + 8, x + 12, y + 8)
-            painter.setPen(QColor("#33424f"))
+            painter.drawLine(x, y + height // 2, x + 12, y + height // 2)
+            painter.setPen(QPen(foreground, 1))
             painter.drawText(
-                QRectF(x + 16, y, item_width - 16, 16),
+                QRectF(x + 16, y, item_width - 16, height),
                 Qt.AlignmentFlag.AlignVCenter,
                 str(label),
             )
             x += item_width
-    return rows
 
 
 def _group_description_2(group):

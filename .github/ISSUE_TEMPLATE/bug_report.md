@@ -22,7 +22,7 @@ Steps to reproduce the behavior:
 If applicable, add screenshots to help explain your problem.
 
 **LIFTOFF Information**
-Version used: [e.g. 3.2.3]
+Version used: [e.g. 3.2.4]
 Format: [Standalone (precompiled) or Source code? did you compile into an executable yourself?]
 
 **Operating System (please complete the following information):**
