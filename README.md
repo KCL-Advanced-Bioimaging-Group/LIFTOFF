@@ -18,16 +18,20 @@ dependencies in `_internal`.
 
 ## Standalone downloads
 
-Published standalone ZIPs are available from the
-[Version1.0 release](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/tag/Version1.0).
+Published standalone ZIPs are available from the [latest GitHub release][latest-release].
 
-- [Download for Windows (x86-64)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/download/Version1.0/LIFTOFF-standalone-Windows_x86_64.zip)
-- [Download for macOS (Apple Silicon)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/download/Version1.0/LIFTOFF-standalone-macOS_arm64.zip)
-- [Download for macOS (Intel)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/download/Version1.0/LIFTOFF-standalone-macOS_x86_64.zip)
-- [Download for Linux (x86-64)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/download/Version1.0/LIFTOFF-standalone-Linux_x86_64.zip)
+[![Latest published release name and tag][latest-release-badge]][latest-release]
+
+- [Download for Windows (x86-64)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/latest/download/LIFTOFF-standalone-Windows_x86_64.zip)
+- [Download for macOS (Apple Silicon)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/latest/download/LIFTOFF-standalone-macOS_arm64.zip)
+- [Download for macOS (Intel)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/latest/download/LIFTOFF-standalone-macOS_x86_64.zip)
+- [Download for Linux (x86-64)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/latest/download/LIFTOFF-standalone-Linux_x86_64.zip)
 
 Each download is one `LIFTOFF-standalone-<platform>.zip` file. Extract it once,
 then open the application from the extracted folder. Keep its files together.
+
+[latest-release]: https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/latest
+[latest-release-badge]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKCL-Advanced-Bioimaging-Group%2FLIFTOFF%2Freleases%2Flatest&query=%24%5B%27name%27%2C%27tag_name%27%5D&label=Latest%20release
 
 ## Start on Windows
 
