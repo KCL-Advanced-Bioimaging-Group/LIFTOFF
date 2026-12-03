@@ -140,8 +140,12 @@ GitHub keeps these downloads for the repository's artifact retention period.
 After a successful `main` push or manual build on `main`, the workflow deploys
 GitHub Pages redirects to the four Actions artifacts through the `github-pages`
 environment. Deployments run one at a time and check the current `main`
-revision before publishing. Retries keep earlier artifacts available. The
-source README links to the published standalone downloads on GitHub Releases.
+revision before publishing. Retries keep earlier artifacts available.
+
+The source README uses GitHub's `releases/latest` URL and stable ZIP filenames
+for public downloads. Its badge reads the release name and tag from GitHub's
+latest-release API. When GitHub designates a new published release as latest,
+the links follow it and the badge refreshes on its next cache update.
 
 To prepare downloads for the Releases page, push a new `v<version>` tag on a
 reviewed `main` commit that includes this workflow. The version must match
