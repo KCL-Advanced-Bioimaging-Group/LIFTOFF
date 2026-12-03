@@ -139,8 +139,10 @@ GitHub keeps these downloads for the repository's artifact retention period.
 
 After a successful `main` push or manual build on `main`, the workflow deploys
 GitHub Pages redirects to the four Actions artifacts through the `github-pages`
-environment. Deployments run one at a time and check the current `main`
-revision before publishing. Retries keep earlier artifacts available.
+environment. One job prepares and uploads the redirect pages. A separate deploy
+job gives GitHub time to list the upload and checks the current `main` revision
+before publishing. Deployments run one at a time. Rerunning the deploy job alone
+reuses the Pages artifact from its preparation job while that artifact is retained.
 
 The source README uses GitHub's `releases/latest` URL and stable ZIP filenames
 for public downloads. Its badge reads the release name and tag from GitHub's
