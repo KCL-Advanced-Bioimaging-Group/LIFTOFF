@@ -8,7 +8,7 @@ from statistics import NormalDist
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-FloatArray = NDArray[np.float64]
+type FloatArray = NDArray[np.float64]
 _NORMAL_MAD = NormalDist().inv_cdf(0.75)
 
 
