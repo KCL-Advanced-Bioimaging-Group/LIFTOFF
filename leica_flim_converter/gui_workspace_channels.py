@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6 import QtGui
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QListWidgetItem, QMessageBox
 
 from .dataset import DatasetInfo
@@ -230,9 +230,8 @@ class WorkspaceChannels(WorkspaceState):
         self.fields["Photons"].setText("No recorded pairs selected")
         self.fields["Histogram cube"].setText("Not loaded")
         self.fields["Repetition rate"].setText("-")
-        self.fields["Decoder"].setText("No recorded pairs selected")
-        self.fields["Decode time"].setText("-")
         self.backend_label.setText("Decoder: not loaded")
+        self._set_decoder_time()
         self.progress.setValue(0)
         self.status_label.setText(
             "Select excitation and emission channels to view data"
@@ -262,8 +261,6 @@ class WorkspaceChannels(WorkspaceState):
             header_font.setBold(True)
             header.setFont(header_font)
             header.setToolTip(str(source))
-            header.setForeground(QBrush(QColor("#17324d")))
-            header.setBackground(QBrush(QColor("#dbeafe")))
             header.setFlags(Qt.ItemFlag.ItemIsEnabled)
             header.setData(Qt.ItemDataRole.UserRole, None)
             self.block_list.addItem(header)
@@ -331,7 +328,7 @@ class WorkspaceChannels(WorkspaceState):
         self.fields["Photons"].setText(dataset.raw_photon_label)
         self.fields["Memory block"].setText(dataset.memory_id)
         self.fields["Repetition rate"].setText(repetition_rate_text(dataset))
-        for name in ("Histogram cube", "Decoder", "Threads", "Decode time"):
+        for name in ("Histogram cube", "Threads"):
             self.fields[name].setText("Preparing")
         self.plane_combo.blockSignals(True)
         self.plane_combo.clear()
@@ -469,19 +466,15 @@ class WorkspaceChannels(WorkspaceState):
             " MB total, "
             f"{'/'.join(dtypes)}"
         )
-        self.fields["Decoder"].setText(
-            _unique_join_2(panel["backend"] for panel in panels)
+        self.backend_label.setText(
+            "Decoder: " + _unique_join_2(panel["backend"] for panel in panels)
         )
-        self.fields["Decode time"].setText(
+        self._set_decoder_time(
             f"{sum(panel['elapsed'] for panel in panels):.3f} s total"
         )
         self.status_label.setText(
-            "Ready: "
-            f"""{f"{sum(panel['events'] for panel in panels):,}"!s}"""
-            " photons across "
-            f"{len(panels):d}"
-            " channels | "
-            f"{_unique_join_2(panel['backend'] for panel in panels)!s}"
+            f"Ready: {sum(panel['events'] for panel in panels):,} "
+            f"photons across {len(panels):d} channels"
         )
         self._apply_group_details_2()
         if panels and panels[0]["dataset"].mosaic is not None:
@@ -522,6 +515,16 @@ class WorkspaceChannels(WorkspaceState):
         else:
             self.image_title.hide()
         self._report_channel_arrival_window(panels)
+        warnings = dict.fromkeys(
+            warning
+            for panel in panels
+            if (warning := panel["cube"].spatial_orientation_warning)
+        )
+        if warnings:
+            self.status_label.setText(
+                f"Orientation warning. {' '.join(warnings)} | "
+                + self.status_label.text()
+            )
         snapshot = getattr(self, "_pending_active_roi_restore", None)
         self._pending_active_roi_restore = None
         if self._restore_active_roi_snapshot_2(snapshot):

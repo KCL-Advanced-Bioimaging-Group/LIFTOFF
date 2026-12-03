@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .gui_buttons import TextButton
 from .gui_canvas import ImageCanvas
 from .gui_controls import EventFlagSelector
 from .gui_dataset_list import DatasetItemDelegate
@@ -40,8 +41,13 @@ from .gui_helpers import _draw_hand_icon_2, _draw_magnifier_icon_2
 from .gui_models import connect_signal, widget_box_layout
 from .gui_pair_selector import RecordedPairSelector
 from .gui_plot import HistogramPlot
+from .gui_preview_layout import (
+    DetailsPreviewPane,
+    ImagePreviewPane,
+    PreviewSplitter,
+)
 from .gui_reflection_filter import ReflectionPhotonFilter
-from .gui_window_fit import ScreenFit
+from .gui_window_fit import ScreenFit, proportional_window_size
 from .gui_workspace_state import WorkspaceState
 from .platform_paths import branding_directory
 from .version import (
@@ -66,16 +72,6 @@ def _application_wordmark() -> QLabel:
     pixmap.setDevicePixelRatio(2)
     label.setPixmap(pixmap)
     return label
-
-
-def _image_view_row(image: ImageCanvas) -> QVBoxLayout:
-    layout = QVBoxLayout()
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(4)
-    layout.addWidget(image, 1)
-    layout.addWidget(image.contrast)
-    image.contrast.show()
-    return layout
 
 
 def _wrapping_row(owner: QWidget) -> QFormLayout:
@@ -132,7 +128,9 @@ class WorkspaceLayout(WorkspaceState):
         self.setWindowIcon(
             QtGui.QIcon(str(branding_directory() / "liftoff-icon.png"))
         )
-        self.resize(1500, 900)
+        self.resize(
+            proportional_window_size(self.screen().availableGeometry().size())
+        )
         self.datasets = []
         self.cube = None
         self.loaded_sources = []
@@ -153,7 +151,7 @@ class WorkspaceLayout(WorkspaceState):
         self.open_button.setToolTip(
             "Open LIF files, or drag and drop them into the window"
         )
-        ScreenFit(self)
+        ScreenFit(self, keep_normal_size=True)
 
     def build_image_navigation(self, *args, **kwargs):
         """Build image navigation."""
@@ -252,7 +250,7 @@ class WorkspaceLayout(WorkspaceState):
         previous_combine_control.blockSignals(True)
         previous_combine_control.hide()
         previous_combine_control.setParent(None)
-        self.combine_rois_checkbox = QPushButton(
+        self.combine_rois_checkbox = TextButton(
             "Combine all ROIs", self.histogram
         )
         self.combine_rois_checkbox.setObjectName("combineRoisButton")
@@ -307,13 +305,7 @@ class WorkspaceLayout(WorkspaceState):
         left_column_layout.addWidget(self._build_data_panel(), 1)
         splitter.addWidget(left_column)
 
-        details_button = QPushButton("Details")
-        details_button.setObjectName("datasetDetailsToggle")
-        details_button.setAccessibleName("Dataset details")
-        details_button.setCheckable(True)
-        details_button.setChecked(True)
-        details_button.setToolTip("Show or hide dataset details and controls")
-        toolbar = self._build_toolbar(details_button)
+        toolbar = self._build_toolbar()
         title.setMinimumHeight(toolbar.sizeHint().height())
         right_column = QWidget()
         right_column_layout = QVBoxLayout(right_column)
@@ -330,9 +322,9 @@ class WorkspaceLayout(WorkspaceState):
         )
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.placeholder.setWordWrap(True)
-        self.placeholder.setStyleSheet("color:#6b7280;font-size:15px")
+        self.placeholder.setStyleSheet("font-size:15px")
         right_layout.addWidget(self.placeholder, 1)
-        self.workspace = self._build_preview(details_button)
+        self.workspace = self._build_preview()
         right_layout.addWidget(self.workspace, 1)
         splitter.addWidget(right_column)
         splitter.setSizes([340, 1120])
@@ -345,22 +337,15 @@ class WorkspaceLayout(WorkspaceState):
         connect_signal(self.image.hover_ended, self._refresh_roi_histogram)
         connect_signal(self.image.roi_selected, self.show_roi)
 
-    def _build_preview(self, details_button: QPushButton) -> QScrollArea:
-        """Put a resizable image and plot in a scrollable preview."""
-        preview = QSplitter(Qt.Orientation.Vertical)
-        preview.setChildrenCollapsible(False)
+    def _build_preview(self) -> PreviewSplitter:
+        """Keep the graph visible and the dataset details scrollable."""
+        preview = PreviewSplitter()
         top_split = QSplitter(Qt.Orientation.Horizontal)
         top_split.setChildrenCollapsible(False)
-        image_panel = QWidget()
-        image_layout = QVBoxLayout(image_panel)
-        image_layout.setContentsMargins(0, 0, 0, 0)
         self.image_title = QLabel("Summed photon image")
-        image_layout.addWidget(self.image_title)
         self.image = ImageCanvas()
-        self.image.setMinimumWidth(328)
-        self.image.setMinimumHeight(240)
-        image_layout.addLayout(_image_view_row(self.image), 1)
-        top_split.addWidget(image_panel)
+        image_pane = ImagePreviewPane(self.image, self.image_title)
+        top_split.addWidget(image_pane)
         summary_scroll = QScrollArea()
         summary_scroll.setObjectName("datasetDetailsScroll")
         summary_scroll.setWidgetResizable(True)
@@ -369,20 +354,15 @@ class WorkspaceLayout(WorkspaceState):
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         summary_scroll.setMinimumWidth(270)
+        summary_scroll.setMinimumHeight(1)
         summary_scroll.setWidget(self._build_summary_panel())
-        top_split.addWidget(summary_scroll)
+        top_split.addWidget(DetailsPreviewPane(summary_scroll, image_pane))
         top_split.setSizes([650, 410])
-        connect_signal(details_button.toggled, summary_scroll.setVisible)
         preview.addWidget(top_split)
         self.histogram = HistogramPlot()
         preview.addWidget(self.histogram)
-        preview.setSizes([450, 300])
-        scroll = QScrollArea()
-        scroll.setObjectName("previewScroll")
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(preview)
-        return scroll
+        connect_signal(self.histogram.minimum_size_changed, preview.fit_panes)
+        return preview
 
     def _build_status_bar(self) -> None:
         """Keep status and cancellation controls below the preview."""
@@ -394,13 +374,16 @@ class WorkspaceLayout(WorkspaceState):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         status.addWidget(self.status_label, 1)
-        self.backend_label = QLabel("Decoder: not loaded")
+        self.backend_label = _StatusLabel()
+        self.backend_label.setMinimumWidth(1)
         status.addPermanentWidget(self.backend_label)
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
         self.progress.setRange(0, 100)
         status.addPermanentWidget(self.progress)
-        self.cancel_button = QPushButton("Cancel")
+        self.decode_time_label = QLabel()
+        status.addPermanentWidget(self.decode_time_label)
+        self.cancel_button = TextButton("Cancel")
         self.cancel_button.setEnabled(False)
         connect_signal(self.cancel_button.clicked, self.cancel_active)
         status.addPermanentWidget(self.cancel_button)
@@ -422,9 +405,9 @@ class WorkspaceLayout(WorkspaceState):
         header_layout = _wrapping_row(header)
         heading = QLabel("Compressed data blocks")
         heading.setWordWrap(True)
-        self.open_button = QPushButton("Open LIF files")
+        self.open_button = TextButton("Open LIF files")
         connect_signal(self.open_button.clicked, self.open_files)
-        self.clear_button = QPushButton("Clear all data")
+        self.clear_button = TextButton("Clear all data")
         self.clear_button.setObjectName("clearAllDataButton")
         self.clear_button.setToolTip("Clear all loaded LIF files")
         connect_signal(self.clear_button.clicked, self.clear_data)
@@ -444,7 +427,7 @@ class WorkspaceLayout(WorkspaceState):
         panel_layout.addWidget(self.block_list)
         return panel
 
-    def _build_toolbar(self, details_button: QPushButton) -> QWidget:
+    def _build_toolbar(self) -> QWidget:
         """Construct the viewer toolbar and group attribution."""
         toolbar = QWidget()
         toolbar_layout = _wrapping_row(toolbar)
@@ -452,11 +435,11 @@ class WorkspaceLayout(WorkspaceState):
         export_layout = QHBoxLayout(export_controls)
         export_layout.setContentsMargins(0, 0, 0, 0)
         export_layout.setSpacing(4)
-        self.ptu_export_button = QPushButton("Export PTU")
+        self.ptu_export_button = TextButton("Export PTU")
         self.ptu_export_button.setEnabled(False)
         connect_signal(self.ptu_export_button.clicked, self.export_ptu)
         export_layout.addWidget(self.ptu_export_button)
-        self.export_button = QPushButton("Export ICS")
+        self.export_button = TextButton("Export ICS")
         self.export_button.setEnabled(False)
         connect_signal(self.export_button.clicked, self.export_ics)
         export_layout.addWidget(self.export_button)
@@ -479,7 +462,6 @@ class WorkspaceLayout(WorkspaceState):
             "Applies to native compressed and LMSRAW histograms. "
             "PTU and Python fallback use one worker."
         )
-        view_layout.addWidget(details_button)
         view_layout.addStretch()
         controls = QWidget()
         controls.setSizePolicy(
@@ -504,7 +486,6 @@ class WorkspaceLayout(WorkspaceState):
         attribution = QLabel("Advanced Image Group")
         attribution.setFont(QFont("Arial", 16, QFont.Weight.DemiBold))
         attribution.setWordWrap(True)
-        attribution.setStyleSheet("color: #666666")
         layout.addWidget(attribution, alignment=Qt.AlignmentFlag.AlignVCenter)
         logo = QLabel()
         logo.setAccessibleName("King’s College London")
@@ -539,9 +520,7 @@ class WorkspaceLayout(WorkspaceState):
                 "Memory block",
                 "Histogram cube",
                 "Repetition rate",
-                "Decoder",
                 "Threads",
-                "Decode time",
                 "Event flags",
             )
         }
@@ -586,7 +565,9 @@ class WorkspaceLayout(WorkspaceState):
         )
         summary_layout.addWidget(self.plane_controls)
         summary_layout.addStretch()
-        self.clear_roi_button = QPushButton("Clear ROI")
+        self.clear_roi_button = TextButton("Clear ROI")
         connect_signal(self.clear_roi_button.clicked, self.clear_roi)
-        summary_layout.addWidget(self.clear_roi_button)
+        summary_layout.addWidget(
+            self.clear_roi_button, alignment=Qt.AlignmentFlag.AlignRight
+        )
         return summary_panel

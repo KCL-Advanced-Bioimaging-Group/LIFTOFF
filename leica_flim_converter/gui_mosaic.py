@@ -4,9 +4,12 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 
 
+def _tile_label(tile):
+    return f"Tile {tile.row + 1}, {tile.column + 1}"
+
+
 def _tile_title(dataset, multiple):
-    tile = dataset.mosaic.tiles[dataset.tile_index]
-    title = f"Tile {tile.row + 1}, {tile.column + 1}"
+    title = _tile_label(dataset.mosaic.tiles[dataset.tile_index])
     if multiple:
         title += (
             f"\nEx. {dataset.excitation_label}\n"
@@ -15,20 +18,17 @@ def _tile_title(dataset, multiple):
     return title
 
 
-def _header_style(panels, multiple, width, gap):
+def _label_font(lines, length):
     font = QFont("Arial")
-    size = max(1, min(64, width // 12))
+    size = max(1, min(64, length // 12))
     while True:
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
         if size == 1 or all(
-            metrics.horizontalAdvance(line) <= width * 0.9
-            for panel in panels
-            for line in _tile_title(panel["dataset"], multiple).splitlines()
+            metrics.horizontalAdvance(line) <= length * 0.9 for line in lines
         ):
-            break
+            return font
         size -= 1
-    return font, metrics.height() * (3 if multiple else 1) + gap * 2
 
 
 def compose_mosaic_images(panels) -> QImage:
@@ -37,33 +37,62 @@ def compose_mosaic_images(panels) -> QImage:
     layout = first.mosaic
     if layout is None:
         raise ValueError("Mosaic composition requires recorded tile geometry")
+    if any(
+        panel["dataset"].tile_index is None
+        or panel["dataset"].mosaic != layout
+        for panel in panels
+    ):
+        raise ValueError("Mosaic panels have inconsistent tile identities")
     pairs = list(dict.fromkeys(panel["dataset"].pair_key for panel in panels))
     width, height = first.width, first.height
     gap = max(4, width // 128)
-    font, header = _header_style(panels, len(pairs) > 1, width, gap)
-    cell_width, cell_height = width + gap, height + header + gap
+    multiple = len(pairs) > 1
+    titles = [_tile_title(panel["dataset"], multiple) for panel in panels]
+    top_font = _label_font(
+        [line for title in titles for line in title.splitlines()], width
+    )
+    side_font = _label_font(
+        [_tile_label(tile) for tile in layout.tiles if tile.column == 0],
+        height,
+    )
+    header = QFontMetrics(top_font).height() * (3 if multiple else 1) + gap * 2
+    gutter = QFontMetrics(side_font).height() + gap * 2
+    cell_width, cell_height = width + gap, height + gap
+    matrix_stride = gutter + cell_width * layout.columns
     image = QImage(
-        cell_width * layout.columns * len(pairs) - gap,
-        cell_height * layout.rows - gap,
+        matrix_stride * len(pairs) - gap,
+        header + cell_height * layout.rows - gap,
         QImage.Format.Format_RGB32,
     )
     image.fill(QColor("#080b0d"))
     painter = QPainter(image)
-    painter.setFont(font)
+    painter.setFont(top_font)
     painter.setPen(QColor("#f2f6f8"))
-    for panel in panels:
+    for panel, title in zip(panels, titles, strict=True):
         dataset = panel["dataset"]
-        if dataset.tile_index is None or dataset.mosaic != layout:
-            raise ValueError("Mosaic panels have inconsistent tile identities")
         tile = layout.tiles[dataset.tile_index]
-        column = pairs.index(dataset.pair_key) * layout.columns + tile.column
-        x, y = column * cell_width, tile.row * cell_height
-        painter.drawText(
-            QRectF(x, y, width, header),
-            Qt.AlignmentFlag.AlignCenter,
-            _tile_title(dataset, len(pairs) > 1),
-        )
+        matrix_left = pairs.index(dataset.pair_key) * matrix_stride
+        x = matrix_left + gutter + tile.column * cell_width
+        y = tile.row * cell_height
+        if tile.row == 0:
+            painter.drawText(
+                QRectF(x, 0, width, header),
+                Qt.AlignmentFlag.AlignCenter,
+                title,
+            )
+        if tile.column == 0:
+            painter.save()
+            painter.setFont(side_font)
+            painter.translate(matrix_left, y + header + height)
+            painter.rotate(-90)
+            painter.drawText(
+                QRectF(0, 0, height, gutter),
+                Qt.AlignmentFlag.AlignCenter,
+                _tile_label(tile),
+            )
+            painter.restore()
         painter.drawImage(x, y + header, panel["image"])
+        # The image starts below the matrix-wide top heading.
         panel.update(composite_x=x, composite_y=y, header_height=header)
     painter.end()
     return image
@@ -129,22 +158,18 @@ def mosaic_roi_extent(panel, roi):
 
 
 def _remap_axis(
-    value, old_size, old_before, old_gap, new_size, new_before, new_gap
+    value, old_size, old_header, old_gap, new_size, new_header, new_gap
 ):
-    """Scale image and annotation segments within each cell."""
-    cell, offset = divmod(value, old_size + old_before + old_gap)
-    if offset < old_before:
-        mapped = offset / old_before * new_before
-    elif offset <= old_before + old_size:
-        mapped = new_before + (offset - old_before) / old_size * new_size
+    """Scale the outer heading, then tile pixels and gaps."""
+    if old_header and value < old_header:
+        return round(value / old_header * new_header, 9)
+    cell, offset = divmod(value - old_header, old_size + old_gap)
+    if offset <= old_size:
+        mapped = offset / old_size * new_size
     else:
-        mapped = (
-            new_before
-            + new_size
-            + (offset - old_before - old_size) / old_gap * new_gap
-        )
+        mapped = new_size + (offset - old_size) / old_gap * new_gap
     # Avoid expanding an integer pixel boundary through round-off.
-    return round(cell * (new_size + new_before + new_gap) + mapped, 9)
+    return round(new_header + cell * (new_size + new_gap) + mapped, 9)
 
 
 def restore_mosaic_extent(panel, extent):

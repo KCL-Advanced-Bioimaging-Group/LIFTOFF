@@ -73,6 +73,7 @@ class WorkspaceState(QMainWindow):
     datasets: list[DatasetInfo]
     decode_failures: dict[str, str]
     decode_started: float
+    decode_time_label: QLabel
     decode_worker: DecodeWorker | None
     event_flags: EventFlagSelector
     reflection_filter: ReflectionPhotonFilter
@@ -101,6 +102,9 @@ class WorkspaceState(QMainWindow):
     workspace: QWidget
     zoom_in_button: QtWidgets.QToolButton
     zoom_out_button: QtWidgets.QToolButton
+
+    def _set_decoder_time(self, detail: str = "—") -> None:
+        self.decode_time_label.setText(f"Decoder time: {detail}")
 
     def _groups_for_window_2(self) -> list[list[DatasetInfo]]:
         """Implemented by the owning workspace component."""

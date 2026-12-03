@@ -3,14 +3,59 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .source_acquisition import original_image
 
 if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
+
     from .dataset import DatasetInfo
 
 _METRES = {"m": 1.0, "mm": 1e-3, "um": 1e-6, "µm": 1e-6, "nm": 1e-9}
+RAW_ORIENTATION_FIELDS = ("SwapImageXY", "InvertImageX", "InvertImageY")
+
+
+@dataclass(frozen=True)
+class RecordedOrientation:
+    """A validated FLIM pixel transform or an unresolved flag record."""
+
+    transform: str | None = None
+    issue: str | None = None
+
+
+def raw_image_orientation(
+    raw: Element, dataset: DatasetInfo
+) -> RecordedOrientation | None:
+    """Resolve local flags for validated decoder mappings."""
+    fields = [raw.findall(name) for name in RAW_ORIENTATION_FIELDS]
+    if not any(fields):
+        return None
+    booleans = {"true": True, "false": False, "1": True, "0": False}
+    values = tuple(
+        booleans.get((nodes[0].text or "").strip().lower())
+        if len(nodes) == 1 and len(nodes[0]) == 0
+        else None
+        for nodes in fields
+    )
+    if None in values:
+        return RecordedOrientation(
+            issue="FLIM orientation metadata is incomplete or invalid."
+        )
+    if values == (False, False, False):
+        return RecordedOrientation(transform="identity")
+    if (
+        values == (True, False, True)
+        and dataset.storage_format == "lmsraw"
+        and dataset.detector_data_type == "PulseVersion2"
+        and dataset.width == dataset.height
+    ):
+        return RecordedOrientation(transform="rotate_90_clockwise")
+    return RecordedOrientation(
+        issue="The recorded FLIM orientation has no validated mapping "
+        "for this image."
+    )
 
 
 def finite_number(value) -> float | None:

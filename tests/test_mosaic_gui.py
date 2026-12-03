@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
@@ -16,8 +16,11 @@ from leica_flim_converter.catalog import scan_lif
 from leica_flim_converter.dataset import DatasetInfo
 from leica_flim_converter.gui import MainWindow
 from leica_flim_converter.gui_ics_dialog import IcsExportDialog
+from leica_flim_converter.gui_intensity_levels import render_intensity
 from leica_flim_converter.gui_models import required_table_item
+from leica_flim_converter.linked_intensity import read_intensity_plane
 from tests.mosaic_fixture import mosaic_lif
+from tests.test_mosaic import _edit_header
 from tests.test_reference_science import example_path
 
 
@@ -186,6 +189,89 @@ def test_mosaic_matrix(
             int(window.histogram.graph_panels()[0]["series"][0][1].sum())
             == 360
         )
+
+
+@pytest.mark.real_data
+def test_navigator_applies_recorded_tile_pixel_orientation(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Render each tile in Leica's coordinates and recorded cell."""
+    source = example_path("KP_TFP-Laconic-ShadowY-Myc_1stSort_DMEM_wFBS.lif")
+    if source is None:
+        pytest.skip("Optional 4-by-4 Navigator mosaic is unavailable")
+    window = _open_mosaic(source, "R 1", qtbot, monkeypatch)
+    panels = window._multichannel_channel_panels
+    assert panels is not None
+    assert [panel["dataset"].tile_index for panel in panels] == [
+        0,
+        1,
+        2,
+        3,
+        7,
+        6,
+        5,
+        4,
+        8,
+        9,
+        10,
+        11,
+        15,
+        14,
+        13,
+        12,
+    ]
+    composite = window.image.image
+    assert composite is not None
+    tile_width = panels[0]["dataset"].width
+    gap = max(4, tile_width // 128)
+    gap_strip = QImage(tile_width, gap, composite.format())
+    gap_strip.fill(QColor("#080b0d"))
+    contrast = window.image.contrast
+    low, high = (
+        contrast.distributions[0].quantile(value)
+        for value in contrast.levels[0]
+    )
+    for panel in panels:
+        dataset, cube = panel["dataset"], panel["cube"]
+        assert cube.spatial_transform == "rotate_90_clockwise"
+        assert cube.spatial_alignment_confirmed
+        assert cube.spatial_orientation_warning is None
+        reference = read_intensity_plane(dataset, 0)
+        assert reference is not None
+        projection = cube.intensity
+        assert np.corrcoef(projection.ravel(), reference.ravel())[0, 1] > 0.997
+        x = panel["composite_x"]
+        y = panel["composite_y"] + panel["header_height"]
+        if panel["composite_y"]:
+            assert composite.copy(x, y - gap, tile_width, gap) == gap_strip
+        rendered = composite.copy(
+            x,
+            y,
+            dataset.width,
+            dataset.height,
+        )
+        assert rendered == render_intensity(
+            projection, low, high
+        ).convertToFormat(composite.format())
+
+
+def test_mosaic_orientation_warning_survives_composition(
+    tmp_path: Path, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the warning visible after the final tile loads."""
+    source = _edit_header(
+        mosaic_lif(tmp_path / "tiles.lif"),
+        "<Format>LMSRAW</Format>",
+        "<Format>LMSRAW</Format><SwapImageXY>true</SwapImageXY>",
+    )
+    window = _open_mosaic(source, "Mosaic", qtbot, monkeypatch)
+    assert window.status_label.text().startswith("Orientation warning.")
+    assert "metadata is incomplete or invalid" in window.status_label.text()
+    panels = window._multichannel_channel_panels
+    assert panels is not None and len(panels) == 4
+    assert all(
+        panel["cube"].spatial_transform == "identity" for panel in panels
+    )
 
 
 def test_matrix_time_depth_detectors_and_rois(

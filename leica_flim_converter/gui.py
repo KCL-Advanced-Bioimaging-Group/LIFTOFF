@@ -10,6 +10,7 @@ from .gui_canvas import ImageCanvas
 from .gui_controls import EventFlagSelector
 from .gui_exports import IcsExportDialog, PtuExportDialog
 from .gui_plot import HistogramPlot
+from .gui_window_fit import show_main_window
 from .gui_workers import (
     DecodeWorker,
     IcsExportWorker,
@@ -30,7 +31,7 @@ def main() -> None:
     font.setFamily("Arial")
     QApplication.setFont(font)
     window = MainWindow()
-    window.show()
+    show_main_window(window)
     raise SystemExit(app.exec())
 
 

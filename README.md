@@ -1,8 +1,13 @@
-# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.3
+# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.4
 
 LIFTOFF opens Leica LIF photon data for inspection and exports calibrated
 ICS histograms and PTU event files. The maintained source builds on the
 original 2.0 source and the validated 2.4 reference behavior.
+
+Version 3.2.4 fits the workspace and export dialogs to the current display,
+keeps multi-channel and mosaic histograms scrollable, and uses supported
+recorded FLIM orientation settings for image previews and ICS exports.
+See the [release notes](RELEASE_NOTES.md) for details.
 
 Normal startup uses ordinary Python modules and two maintained native libraries.
 It does not require historical executables, PyInstaller archives, startup patch
@@ -13,7 +18,7 @@ dependencies in `_internal`.
 
 ## Standalone downloads
 
-Download the standalone ZIP for your platform from the public
+Published standalone ZIPs are available from the
 [Version1.0 release](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/tag/Version1.0).
 
 - [Download for Windows (x86-64)](https://github.com/KCL-Advanced-Bioimaging-Group/LIFTOFF/releases/download/Version1.0/LIFTOFF-standalone-Windows_x86_64.zip)
@@ -75,11 +80,10 @@ companion PTUs. The supplied local release folders are the test discovery fallba
 they are not application dependencies. Missing real-data inputs are explicitly
 reported as skipped tests. A release acceptance run must have those inputs present.
 
-The source uses version 3.2.3. Its packaged provenance identifies the Git
-source revision, reference executable, and rebuilt native libraries. Commit future
-code changes, rebuild from this tree, run the regressions, and refresh provenance
-using `python -m tools.provenance` before packaging. An uncommitted source tree
-is explicitly recorded as modified.
+Packaged provenance identifies the Git source revision, reference executable,
+and rebuilt native libraries. Commit future code changes, rebuild from this
+tree, run the regressions, and refresh provenance using `python -m tools.provenance`
+before packaging. An uncommitted source tree is explicitly recorded as modified.
 
 ## Documentation
 

@@ -44,6 +44,7 @@ def test_mixed_source_comparison(
     qtbot.addWidget(window)
     window.resize(1600, 1040)
     window.show()
+    assert window.decode_time_label.text() == "Decoder time: —"
     window.open_button.click()
     qtbot.waitUntil(lambda: window.scan_worker is None, timeout=30000)
     entries = [
@@ -71,6 +72,9 @@ def test_mixed_source_comparison(
     assert window.selected is not None
     assert window.selected.detector_name == "HyD NDD 2"
     assert window.cube is not None and window.cube.events > 0
+    assert window.decode_time_label.text() == (
+        f"Decoder time: {window.cube.elapsed_seconds:.3f} s"
+    )
     window.pair_selector.set_selection(d.key for d in pairs)
     qtbot.waitUntil(lambda: window.decode_worker is None, timeout=30000)
     panels = window._multichannel_channel_panels
@@ -81,6 +85,18 @@ def test_mixed_source_comparison(
     ]
     assert len({p["cube"].source_dataset_key for p in panels}) == 2
     assert all(p["events"] > 0 for p in panels)
+    elapsed = sum(panel["elapsed"] for panel in panels)
+    assert window.decode_time_label.text() == (
+        f"Decoder time: {elapsed:.3f} s total"
+    )
+    assert window.backend_label.text().startswith("Decoder: ")
+    assert set(window.fields).isdisjoint({"Decoder", "Decode time"})
+    assert (
+        window.backend_label.x()
+        < window.progress.x()
+        < window.decode_time_label.x()
+        < window.cancel_button.x()
+    )
     if real:
         assert [d.emission_filter_band for d in pairs] == [
             "566 - 630 nm",

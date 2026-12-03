@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QScreen
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSplitter,
     QToolButton,
     QWidget,
 )
@@ -35,6 +36,7 @@ from leica_flim_converter.gui import (
     ScanWorker,
 )
 from leica_flim_converter.gui_helpers import _draw_histogram_curves
+from leica_flim_converter.gui_window_fit import show_main_window
 from leica_flim_converter.histogram import HistogramCube
 from leica_flim_converter.version import APPLICATION_NAME, APPLICATION_VERSION
 from tests.test_reference_science import example_path
@@ -204,42 +206,137 @@ def test_filter_labels_align_in_narrow_windows(
     qtbot.waitUntil(lambda: not scroll.horizontalScrollBar().isVisible())
 
 
-def test_loaded_preview_fits_small_work_area(
-    workspace: MainWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("width", "height"), [(960, 540), (1093, 614), (1280, 720), (1920, 1080)]
+)
+def test_loaded_preview_fits_work_area(
+    workspace: MainWindow,
+    qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    height: int,
 ) -> None:
-    """Keep the image controls and histogram reachable on a laptop."""
-    area = QRect(0, 0, 960, 540)
+    """Keep the graph and all controls within the viewer."""
+    area = QRect(0, 0, width, height)
+    workspace.resize(1700, 970)
     monkeypatch.setattr(QScreen, "availableGeometry", lambda _screen: area)
     workspace.screen().availableGeometryChanged.emit(area)
-    viewport = workspace.findChild(QScrollArea, "previewScroll")
+    preview = workspace.findChild(QSplitter, "previewSplitter")
     details = workspace.findChild(QScrollArea, "datasetDetailsScroll")
     toggle = workspace.findChild(QPushButton, "datasetDetailsToggle")
-    assert viewport is not None and details is not None and toggle is not None
-    qtbot.waitUntil(
-        lambda: (
-            _fits_area(workspace, area)
-            and viewport.verticalScrollBar().maximum() > 0
-        )
-    )
+    assert preview is not None and details is not None and toggle is not None
+    qtbot.waitUntil(lambda: _fits_area(workspace, area))
     status = "Decoded frames from " + "long-source-name-" * 20 + ".lif"
     workspace.status_label.setText(status)
     qtbot.wait(10)
     assert _fits_area(workspace, area)
     assert status in workspace.status_label.toolTip()
 
-    image, contrast = workspace.image, workspace.image.contrast
-    assert not image.geometry().intersects(contrast.geometry())
     assert details.isVisible()
+    assert toggle.text().endswith("⌃")
+    assert details.parentWidget() is toggle.parentWidget()
+    assert details.geometry().bottom() < toggle.geometry().top()
     toggle.click()
     assert not details.isVisible()
+    assert toggle.isVisible() and toggle.text().endswith("⌄")
     toggle.click()
     assert details.isVisible()
+    assert toggle.text().endswith("⌃")
 
-    scrollbar = viewport.verticalScrollBar()
-    scrollbar.setValue(scrollbar.maximum())
-    plot = workspace.histogram
-    plot_bottom = plot.mapTo(viewport.viewport(), plot.rect().bottomLeft()).y()
-    assert 0 <= plot_bottom < viewport.viewport().height()
+    _check_full_histogram(workspace, preview)
+
+
+def _check_full_histogram(window: MainWindow, preview: QSplitter) -> None:
+    plot = window.histogram
+    plot.grab()
+    assert preview.rect().contains(plot.geometry())
+    assert plot.height() >= plot.minimumHeight()
+    for panel in getattr(plot, "_last_histogram_layout", {})["panels"]:
+        left, top, right, bottom = panel["plotRect"]
+        assert 0 < left < right < plot.width()
+        assert top + 72 <= bottom <= plot.height() - 45
+    for button in (
+        plot.log_scale_button,
+        plot.reflection.manual_button,
+        plot.reflection.detect_button,
+        plot.reflection.clear_button,
+        window.combine_rois_checkbox,
+    ):
+        assert button.isVisible()
+        assert plot.rect().contains(button.geometry())
+        assert button.width() >= button.sizeHint().width()
+
+
+@pytest.mark.parametrize(
+    ("width", "height"), [(960, 540), (1093, 614), (1280, 720), (1920, 1080)]
+)
+def test_adaptive_window_startup(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, width: int, height: int
+) -> None:
+    """Use the same proportional restore size in both startup modes."""
+    area = QRect(0, 0, width, height)
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda _screen: area)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    expected = QSize(round(width * 0.9), round(height * 0.9))
+    assert window.size() == expected
+    show_main_window(window)
+    assert window.isMaximized() == (height <= 720)
+    window.showNormal()
+    qtbot.waitUntil(lambda: window.size() == expected)
+
+
+def test_splitter_and_contrast_restore(workspace: MainWindow, qtbot: QtBot):
+    """Keep a dragged ratio and explicit contrast choice on resize."""
+    preview = workspace.findChild(QSplitter, "previewSplitter")
+    toggle = workspace.findChild(QPushButton, "imageContrastToggle")
+    image_scroll = workspace.findChild(QScrollArea, "imagePreviewScroll")
+    assert (
+        preview is not None and toggle is not None and image_scroll is not None
+    )
+    contrast = workspace.image.contrast
+    workspace.resize(1500, 950)
+    qtbot.waitUntil(contrast.isVisible)
+    initial = preview.sizes()
+    preview.moveSplitter(20, 1)
+    assert preview.sizes()[1] > initial[1]
+    preview.moveSplitter(preview.height(), 1)
+    assert preview.sizes()[1] == workspace.histogram.minimumHeight()
+    preview.moveSplitter(round(preview.height() * 0.7), 1)
+    original = preview.sizes()
+    ratio = original[1] / sum(original)
+    assert contrast.isVisible()
+
+    workspace.resize(960, 540)
+    qtbot.waitUntil(lambda: not contrast.isVisible())
+    assert toggle.text().endswith("⌄")
+    qtbot.waitUntil(lambda: _check_full_histogram(workspace, preview))
+    workspace.resize(1500, 950)
+    qtbot.waitUntil(contrast.isVisible)
+    workspace.resize(960, 540)
+    qtbot.waitUntil(lambda: not contrast.isVisible())
+    workspace.showMaximized()
+    qtbot.waitUntil(workspace.isMaximized)
+    qtbot.waitUntil(lambda: _check_full_histogram(workspace, preview))
+    workspace.showNormal()
+    qtbot.waitUntil(lambda: not contrast.isVisible())
+    qtbot.waitUntil(lambda: _check_full_histogram(workspace, preview))
+    assert workspace.size() == QSize(960, 540)
+    graph_geometry = workspace.histogram.geometry()
+    toggle.click()
+    assert contrast.isVisible()
+    assert toggle.text().endswith("⌃")
+    qtbot.waitUntil(lambda: image_scroll.verticalScrollBar().maximum() > 0)
+    assert workspace.histogram.geometry() == graph_geometry
+    toggle.click()
+    workspace.resize(1500, 950)
+
+    def ratio_restored() -> bool:
+        heights = preview.sizes()
+        return heights[1] / sum(heights) == pytest.approx(ratio, abs=0.005)
+
+    qtbot.waitUntil(ratio_restored)
+    assert not contrast.isVisible()
 
 
 def _fits_area(widget: QWidget, area: QRect) -> bool:
@@ -338,7 +435,7 @@ def test_failure_without_preview_counts(
     qtbot.waitUntil(lambda: workspace.decode_worker is None, timeout=10000)
     assert workspace.cube is None
     assert workspace.fields["Histogram cube"].text() == "Not loaded"
-    assert workspace.fields["Decoder"].text() == "Failed: Invalid photon data"
+    assert workspace.backend_label.toolTip() == "Invalid photon data"
     assert "decode failed" in workspace.fields["Photons"].text()
     assert "raw counts unavailable" in workspace.fields["Photons"].text()
 
@@ -419,8 +516,8 @@ def test_photon_count_scale_controls(
         combine = workspace.combine_rois_checkbox
         assert clear.x() > automatic.geometry().right()
         assert clear.y() == automatic.y()
-        assert combine.y() > automatic.geometry().bottom()
-        assert combine.geometry().right() == clear.geometry().right()
+        assert combine.y() == log.y()
+        assert combine.geometry().right() < log.x()
     original_x_axis = plot.histogram_x_axis_label()
     plot.grab()
     titles = [
@@ -688,8 +785,8 @@ def test_export_plane_menu(
     first_row = visible()[0]
     output = dialog.table.item(first_row, dialog.table.columnCount() - 1)
     assert output is not None and "9 plane-specific" in output.text()
-    button = dialog.table.cellWidget(first_row, 7)
-    assert isinstance(button, QToolButton)
+    cell = dialog.table.cellWidget(first_row, 7)
+    assert cell is not None and (button := cell.findChild(QToolButton))
     menu = button.menu()
     assert menu is not None
     next(

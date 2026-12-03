@@ -3,12 +3,12 @@
 import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent, QFont, QPainter
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QPainter, QPalette
 from PySide6.QtWidgets import QApplication, QMenu
 
 from leica_flim_converter.gui_canvas import ImageCanvas
 from leica_flim_converter.gui_intensity_levels import IntensityDistribution
-from tests.test_gui import workspace_fixture
+from tests.test_gui import switch_to_single, workspace_fixture
 from tests.test_reflection_filter import _place
 
 preview_fixture = workspace_fixture
@@ -80,6 +80,28 @@ def test_image_levels_and_reset(qtbot):
     np.testing.assert_array_equal(counts, original)
     _reset(contrast)
     assert canvas.image == image
+
+
+@pytest.mark.parametrize("single_channel", [False, True])
+def test_histogram_control_backgrounds_follow_palette(
+    workspace, qtbot, single_channel
+):
+    """Repaint control backgrounds after a palette change."""
+    if single_channel:
+        switch_to_single(workspace, qtbot)
+    for panel in (workspace.histogram, workspace.image.contrast):
+        button = panel.log_scale_button
+        for background in (QColor("#142632"), QColor("#f4ead4")):
+            palette = panel.palette()
+            palette.setColor(QPalette.ColorRole.Window, background)
+            panel.setPalette(palette)
+            snapshot = panel.grab()
+            scale = snapshot.devicePixelRatio()
+            sample = QPoint(
+                round((button.x() - 3) * scale),
+                round(button.geometry().center().y() * scale),
+            )
+            assert snapshot.toImage().pixelColor(sample) == background
 
 
 @pytest.mark.parametrize(("width", "tick_count"), [(155, 2), (800, 5)])

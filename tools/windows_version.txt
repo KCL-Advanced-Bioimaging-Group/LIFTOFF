@@ -1,8 +1,8 @@
-# UTF-8 Windows executable properties for the 3.2.3 release.
+# UTF-8 Windows executable properties for the 3.2.4 release.
 VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(3, 2, 3, 0),
-        prodvers=(3, 2, 3, 0),
+        filevers=(3, 2, 4, 0),
+        prodvers=(3, 2, 4, 0),
         mask=0x3F,
         flags=0x0,
         OS=0x40004,
@@ -14,11 +14,11 @@ VSVersionInfo(
         StringFileInfo([
             StringTable('040904B0', [
                 StringStruct('FileDescription', 'LIFTOFF'),
-                StringStruct('FileVersion', '3.2.3'),
-                StringStruct('InternalName', 'LIFTOFF_App_3.2.3'),
-                StringStruct('OriginalFilename', 'LIFTOFF_App_3.2.3.exe'),
+                StringStruct('FileVersion', '3.2.4'),
+                StringStruct('InternalName', 'LIFTOFF_App_3.2.4'),
+                StringStruct('OriginalFilename', 'LIFTOFF_App_3.2.4.exe'),
                 StringStruct('ProductName', 'LIFTOFF'),
-                StringStruct('ProductVersion', '3.2.3'),
+                StringStruct('ProductVersion', '3.2.4'),
             ]),
         ]),
         VarFileInfo([VarStruct('Translation', [1033, 1200])]),

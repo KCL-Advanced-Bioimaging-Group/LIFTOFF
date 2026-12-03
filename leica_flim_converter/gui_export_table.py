@@ -8,7 +8,6 @@ from pathlib import Path
 
 from PySide6 import QtWidgets
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -29,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from .dataset import DatasetInfo
 from .event_flags import PRIMARY_EVENT_FLAGS
+from .gui_buttons import TextButton, fit_text_button
 from .gui_export_reflection import ExportReflectionSelection
 from .gui_helpers import (
     _erd_format_data_size_2,
@@ -48,12 +48,13 @@ from .timing import native_source_grid, require_calibration, time_grid
 
 def add_export_footer(layout: QVBoxLayout, buttons: QDialogButtonBox) -> None:
     """Place the metadata note beside the export buttons."""
+    for button in buttons.buttons():
+        fit_text_button(button)
     note = QLabel(
         "Each export includes embedded acquisition metadata, "
         "JSON provenance, a CSV table, and a browser-readable HTML report."
     )
     note.setWordWrap(True)
-    note.setStyleSheet("color:#53616e")
     footer = QHBoxLayout()
     footer.addWidget(note, 1)
     footer.addWidget(buttons, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -335,6 +336,7 @@ class ExportTableMixin(QDialog):
         button = QtWidgets.QToolButton(self.table)
         button.setObjectName("tzSelectionMenuButton")
         button.setText(label)
+        fit_text_button(button)
         button.setToolTip(
             "Choose whether T-frames and Z-planes are shown separately"
         )
@@ -593,11 +595,14 @@ class ExportTableMixin(QDialog):
             tz_item.setText(label)
         has_options = (dataset.t_count) > 1 or (dataset.z_count) > 1
         if first_visible and has_options and (entry["plane"] is not None):
-            table.setCellWidget(
-                row,
-                PRIMARY_EVENT_FLAGS,
+            cell = QWidget()
+            cell_layout = QHBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            cell_layout.addWidget(
                 self._make_axis_menu_3(dataset, label),
+                alignment=Qt.AlignmentFlag.AlignLeft,
             )
+            table.setCellWidget(row, PRIMARY_EVENT_FLAGS, cell)
             if tz_item is not None:
                 tz_item.setText("")
         compact_filename = (
@@ -718,11 +723,9 @@ class ExportTableMixin(QDialog):
             else Qt.ItemFlag.NoItemFlags
         )
         group_check.setCheckState(Qt.CheckState.Unchecked)
-        group_check.setBackground(QColor("#e8eef5"))
         group_check.setToolTip(f"Select every exportable item from {source}")
         heading = QTableWidgetItem(source.name)
         heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        heading.setBackground(QColor("#e8eef5"))
         heading_font = heading.font()
         heading_font.setBold(True)
         heading.setFont(heading_font)
@@ -736,8 +739,8 @@ class ExportTableMixin(QDialog):
         export formats.
         """
         selection = QHBoxLayout()
-        select_all = QPushButton("Select All")
-        clear = QPushButton("Clear Selection")
+        select_all = TextButton("Select All")
+        clear = TextButton("Clear Selection")
         connect_signal(
             select_all.clicked, lambda: self._set_all(Qt.CheckState.Checked)
         )
@@ -753,7 +756,7 @@ class ExportTableMixin(QDialog):
         settings = QFormLayout()
         destination_row = QHBoxLayout()
         self.destination = QLineEdit(str(Path.home() / "Desktop"))
-        browse = QPushButton("Choose folder")
+        browse = TextButton("Choose folder")
         self.destination_browse = browse
         connect_signal(browse.clicked, self._choose_folder)
         destination_row.addWidget(self.destination, 1)

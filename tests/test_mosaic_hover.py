@@ -51,6 +51,20 @@ def _move_to_image(window: MainWindow, x: float, y: float) -> tuple[int, int]:
     return pixel
 
 
+def _move_to_tile_gap(
+    window: MainWindow, x: float, y: float, gap: int
+) -> None:
+    # At fit-to-window scale the gap can be subpixel.
+    canvas = window.image
+    assert canvas.image is not None
+    canvas.view_zoom = 4.0
+    canvas.view_center_x = x / canvas.image.width()
+    canvas.view_center_y = y / canvas.image.height()
+    _, pixel_y = _move_to_image(window, x, y)
+    assert y - gap / 2 <= pixel_y < y + gap / 2
+    canvas.reset_image_view()
+
+
 def _assert_all_pixels(window: MainWindow, separate: bool) -> None:
     plot = window.histogram
     panels = window._multichannel_channel_panels
@@ -112,10 +126,13 @@ def test_hover_restores_all_pixels(
     )
     margin = QPoint(window.image.width() - 2, window.image.height() // 2)
     assert window.image._pixel(margin) is None
+    gap = max(4, target["dataset"].width // 128)
+    gap_y = target["composite_y"] + target["header_height"] - gap / 2
+    first = panels[0]
     for separate in (False, True):
         window.histogram.separate_tiles_button.setChecked(separate)
         _assert_all_pixels(window, separate)
-        for destination in ("margin", "gap", "leave"):
+        for destination in ("margin", "top", "left", "gap", "leave"):
             pixel = _move_to_image(window, x, y)
             assert "pixel (" in window.histogram.multichannel_scope
             local_x = pixel[0] - target["composite_x"]
@@ -134,8 +151,12 @@ def test_hover_restores_all_pixels(
                     )
             if destination == "margin":
                 _move_cursor(window.image, margin)
+            elif destination == "top":
+                _move_to_image(window, x, first["header_height"] / 2)
+            elif destination == "left":
+                _move_to_image(window, first["composite_x"] / 2, y)
             elif destination == "gap":
-                _move_to_image(window, x, target["composite_y"] + 0.5)
+                _move_to_tile_gap(window, x, gap_y, gap)
             else:
                 QApplication.sendEvent(window.image, QEvent(QEvent.Type.Leave))
             _assert_all_pixels(window, separate)

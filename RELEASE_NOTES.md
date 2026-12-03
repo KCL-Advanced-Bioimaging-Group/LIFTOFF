@@ -3,6 +3,23 @@
 The `validation/` paths in older entries refer to the historical evidence
 preserved in the local archive. See [Project history](developer/history/HISTORY_README.md).
 
+## 3.2.4 (source)
+
+- Fit the main window and ICS/PTU export dialogs to the available screen area.
+  Keep image and photon-arrival histograms visible on compact displays. Use
+  the system palette and size text buttons to fit their labels at larger font sizes.
+- Arrange multiple channel or tile graphs in a scrollable grid with up to four
+  columns. Keep the graph controls visible while scrolling.
+- Apply supported Leica FLIM `RawData` orientation flags to the full histogram
+  cube used by previews, pixel inspection, ROIs and ICS export. Warn when
+  orientation is unresolved or strongly disagrees with the linked intensity
+  image. ICS metadata records the transform, its source and any warning.
+- Place Navigator tile row labels at the left and column labels above the tiles,
+  leaving tile pixels available for inspection. Keep tile placement tied to
+  the recorded Navigator stage grid.
+- Improve source installation and startup diagnostics on Windows, and add the
+  LIFTOFF icon to the application window and launcher.
+
 ## 3.2.3 (source)
 
 - Derive numeric ICS export windows from the selected laser repetition rate

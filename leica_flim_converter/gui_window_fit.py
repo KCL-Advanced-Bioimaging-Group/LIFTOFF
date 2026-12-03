@@ -11,25 +11,48 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QGuiApplication, QScreen, QWindow
+from PySide6.QtGui import (
+    QGuiApplication,
+    QScreen,
+    QWindow,
+    QWindowStateChangeEvent,
+)
 from PySide6.QtWidgets import QWidget
 
 from .gui_models import connect_signal
 
-_SPECIAL_WINDOW_STATES = (
-    Qt.WindowState.WindowMinimized
-    | Qt.WindowState.WindowMaximized
-    | Qt.WindowState.WindowFullScreen
+_EXPANDED_STATES = (
+    Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
 )
+_SPECIAL_WINDOW_STATES = Qt.WindowState.WindowMinimized | _EXPANDED_STATES
+
+
+def proportional_window_size(available: QSize) -> QSize:
+    """Keep the initial normal window inside the usable desktop."""
+    return QSize(
+        round(available.width() * 0.9), round(available.height() * 0.9)
+    )
+
+
+def show_main_window(window: QWidget) -> None:
+    """Maximize on short displays and keep a normal restore size."""
+    if window.screen().availableGeometry().height() <= 720:
+        window.showMaximized()
+    else:
+        window.show()
 
 
 class ScreenFit(QObject):
     """Fit a window on show and when its screen or work area changes."""
 
-    def __init__(self, widget: QWidget) -> None:
+    def __init__(
+        self, widget: QWidget, *, keep_normal_size: bool = False
+    ) -> None:
         super().__init__(widget)
         self._widget = widget
         self._window: QWindow | None = None
+        self._normal_size = widget.size() if keep_normal_size else None
+        self._restore_size: QSize | None = None
         self._work_area_connection: QMetaObject.Connection | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -46,9 +69,28 @@ class ScreenFit(QObject):
                 self._screen_changed(window.screen())
             self._fit()
             self._queue_fit()
-        elif event.type() == QEvent.Type.WindowStateChange:
+        elif isinstance(event, QWindowStateChangeEvent):
+            self._remember_normal_size(event)
             self._queue_fit()
         return super().eventFilter(watched, event)
+
+    def _remember_normal_size(self, event: QWindowStateChangeEvent) -> None:
+        if self._normal_size is None:
+            return
+        previous = event.oldState()
+        current = self._widget.windowState()
+        if (
+            current & _EXPANDED_STATES
+            and not previous & _SPECIAL_WINDOW_STATES
+        ):
+            normal = self._widget.normalGeometry().size()
+            if normal.isValid():
+                self._normal_size = normal
+        elif (
+            previous & _EXPANDED_STATES
+            and not current & _SPECIAL_WINDOW_STATES
+        ):
+            self._restore_size = self._normal_size
 
     def _screen_changed(self, screen: QScreen | None) -> None:
         if self._work_area_connection is not None:
@@ -83,7 +125,9 @@ class ScreenFit(QObject):
             max(1, area.width() - margins.left() - margins.right()),
             max(1, area.height() - margins.top() - margins.bottom()),
         )
-        fitted = widget.size().boundedTo(available)
+        preferred = self._restore_size or widget.size()
+        self._restore_size = None
+        fitted = preferred.boundedTo(available)
         if fitted != widget.size():
             widget.resize(fitted)
         if position and not QGuiApplication.platformName().startswith(

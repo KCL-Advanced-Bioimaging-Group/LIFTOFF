@@ -17,6 +17,7 @@ from .optical_metadata import (
     wavelength_label,
 )
 from .source_acquisition import selected_repetition_rate
+from .spatial_metadata import RecordedOrientation
 from .timing import AcquisitionTiming
 
 
@@ -95,6 +96,7 @@ class DatasetInfo:
     recorded_plane_count: int | None = None
     spatial_sources: tuple[dict, ...] = ()
     source_acquisition_xml: str | None = None
+    recorded_orientation: RecordedOrientation | None = None
 
     @cached_property
     def _selected_rate_metadata(self) -> dict:
