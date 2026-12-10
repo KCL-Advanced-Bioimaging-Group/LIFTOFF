@@ -35,7 +35,11 @@ from .gui_helpers import (
     _histogram_log_bounds,
 )
 from .gui_models import connect_signal
-from .gui_mosaic_graphs import combined_mosaic_graphs, separated_mosaic_graphs
+from .gui_mosaic_graphs import (
+    combined_mosaic_graphs,
+    extend_mosaic_graph,
+    separated_mosaic_graphs,
+)
 from .gui_plot_controls import position_histogram_controls
 from .gui_reflection import ReflectionMarkers
 from .reflection_processing import count_array
@@ -127,7 +131,8 @@ class HistogramPlot(QWidget):
             method = getattr(owner, "_bin_width_ps", None)
             if callable(method):
                 try:
-                    return float(method())
+                    width = float(method())
+                    return width if width > 0 else None
                 except TypeError, ValueError:
                     pass
             selected = getattr(owner, "selected", None)
@@ -143,7 +148,7 @@ class HistogramPlot(QWidget):
         """Histogram x axis label."""
         width_ps = self._histogram_bin_width_2()
         return (
-            "Time bins"
+            "Arrival bin index"
             if width_ps is None
             else f"Time bins | {width_ps:.2f} ps/bin"
         )
@@ -571,7 +576,15 @@ class HistogramPlot(QWidget):
 
     def graph_panels(self) -> list[dict]:
         """Return combined curves or separate tile graphs."""
-        panels = list(self.multichannel_panels or ())
+        panels = []
+        for index, panel in enumerate(self.multichannel_panels or ()):
+            bins = len(panel["values"])
+            if (panel.get("mosaic_arrival_bins") or 0) > bins:
+                key = self.reflection.graph_key(panel, bins, index)
+                panel = extend_mosaic_graph(
+                    panel, self.reflection.omitted(key)
+                )
+            panels.append(panel)
         return (
             separated_mosaic_graphs(panels, self.hovered_mosaic_tile)
             if self.separate_tiles_button.isChecked()

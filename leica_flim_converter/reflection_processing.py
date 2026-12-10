@@ -32,7 +32,7 @@ def corrected_counts(values, bounds, mode="nan", *, seed=0) -> np.ndarray:
     start = max(0, math.ceil(bounds[0]))
     stop = min(result.shape[0], math.floor(bounds[1]) + 1)
     result[start:stop] = np.nan
-    if mode == "nan" or start == stop:
+    if mode == "nan" or start >= stop:
         return result
     spatial_axes = tuple(range(1, result.ndim))
     curve = result.sum(axis=spatial_axes) if spatial_axes else result

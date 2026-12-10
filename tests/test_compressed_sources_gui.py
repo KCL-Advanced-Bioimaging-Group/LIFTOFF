@@ -12,8 +12,49 @@ from pytestqt.qtbot import QtBot
 
 from leica_flim_converter.dataset import DatasetInfo
 from leica_flim_converter.gui import MainWindow
+from leica_flim_converter.gui_dataset_list import SOURCE_FORMAT_ROLE
 from tests.compressed_fixture import mixed_compressed_lif
+from tests.compressed_stack_fixture import compressed_stack_lif
+from tests.sequence_fixture import mixed_lif
+from tests.test_mosaic_gui import _open_mosaic
 from tests.test_reference_science import example_path
+
+
+@pytest.mark.parametrize("storage", ["lmsraw", "compressed"])
+def test_stack_starts_at_the_first_recorded_plane(
+    tmp_path: Path, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, storage: str
+) -> None:
+    """Both formats open on the first plane and can sum the stack."""
+    source = tmp_path / "stack.lif"
+    if storage == "lmsraw":
+        mixed_lif(source)
+        name = "Mixed"
+    else:
+        compressed_stack_lif(source)
+        name = "Compressed stack"
+    window = _open_mosaic(source, name, qtbot, monkeypatch)
+    assert window.current_plane == window.plane_combo.currentData() == 0
+    header = window.block_list.item(0)
+    expected = "LMSRAW" if storage == "lmsraw" else "LMSCOMPRESSED"
+    assert header.text() == source.name and header.font().bold()
+    assert header.data(SOURCE_FORMAT_ROLE) == expected
+    assert not header.flags() & Qt.ItemFlag.ItemIsSelectable
+    assert window.block_list.visualItemRect(header).height() >= (
+        2 * window.block_list.fontMetrics().height()
+    )
+    assert window.backend_label.text().startswith(f"Decoder: {expected} ")
+    panels = window._multichannel_channel_panels or ()
+    cubes = [panel["cube"] for panel in panels]
+    if window.cube is not None:
+        cubes.append(window.cube)
+    assert cubes and all(
+        cube.backend in window.backend_label.toolTip() for cube in cubes
+    )
+    assert "thread" in window.backend_label.toolTip()
+    window.plane_combo.setCurrentIndex(0)
+    qtbot.waitUntil(lambda: window.decode_worker is None, timeout=30000)
+    assert window.plane_combo.currentData() is None
+    assert window.plane_combo.currentText() == "Summed overview"
 
 
 @pytest.mark.parametrize(

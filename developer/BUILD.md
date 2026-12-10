@@ -184,9 +184,8 @@ in this source tree. These steps are documented only; no signing or notarization
 has been performed in this Windows restoration.
 
 
-The timing consistency update uses LeicaFlimDecoder **API 6 / 3.3.1** and
-LeicaLmsrawFilter **API 2 / 1.2.0**. Both accept an explicit native-arrival to
-output-bin lookup and count excluded arrivals. Rebuild/install both source
-libraries together with `python -m tools.build --native-only`. This command
-does not build standalone application executables. Restart a running source
-application before testing a new library pair.
+LeicaFlimDecoder **API 7 / 3.3.2** reports out-of-range compressed photon
+coordinates. LeicaLmsrawFilter uses **API 2 / 1.2.0**. Both accept an explicit
+native-arrival to output-bin lookup and count excluded arrivals. Rebuild and
+install the source libraries with `python -m tools.build --native-only`.
+Restart a running source application before testing a new library pair.

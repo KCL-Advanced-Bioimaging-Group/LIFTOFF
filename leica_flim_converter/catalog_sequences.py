@@ -23,6 +23,7 @@ from .spatial_metadata import (
     raw_image_orientation,
     voxel_calibration,
 )
+from .timing import recorded_timing
 
 
 def _frame_ranges(
@@ -31,9 +32,11 @@ def _frame_ranges(
     if block is None or block.declared_size < 16 + count * 8:
         raise ValueError("Missing or truncated sequence FrameOffsets table")
     version, found = struct.unpack_from("<2Q", data, block.data_start)
-    if version != 1 or found != count:
+    if version != 1:
+        raise ValueError(f"Unsupported LMSRAW FrameOffsets version {version}")
+    if found != count:
         raise ValueError(
-            f"Sequence frame index: expected {count} entries, found {found}"
+            f"Damaged FrameOffsets: expected {count} entries, found {found}"
         )
     ends = struct.unpack_from(f"<{count}Q", data, block.data_start + 16)
     starts = (0,) + ends[:-1]
@@ -52,7 +55,7 @@ def _sequence_slots(
     dataset: DatasetInfo, order: tuple[str, ...], mode: str, ordinal: int
 ) -> tuple[int, ...]:
     if mode not in ("SequentialFrame", "SequentialStack"):
-        raise ValueError(f"Unsupported sequence storage order: {mode}")
+        raise ValueError(f"Unsupported sequence storage order {mode!r}")
     axes = [
         "Q" if axis == "C" else axis
         for axis in order
@@ -165,14 +168,21 @@ def attach_detector_metadata(
                 ),
             )
         return dataset
+    fallback = recorded_timing(dataset)
     sequences = raw.findall("Sequence/SequenceItem")
     if not 0 <= dataset.sequence_index < len(sequences):
         timing = read_timing(
-            raw, ET.Element("SequenceItem"), ET.Element("Detectors"), context
+            raw,
+            ET.Element("SequenceItem"),
+            ET.Element("Detectors"),
+            context,
+            fallback,
         )
         return replace(
             dataset,
             acquisition_timing=timing,
+            clock_period_s=timing.clock.value,
+            laser_frequency_hz=timing.laser_frequency.value,
             recorded_orientation=raw_image_orientation(raw, dataset),
         )
     sequence = sequences[dataset.sequence_index]
@@ -188,12 +198,18 @@ def attach_detector_metadata(
         return replace(
             dataset,
             acquisition_timing=read_timing(
-                raw, sequence, ET.Element("Detectors"), context
+                raw,
+                sequence,
+                ET.Element("Detectors"),
+                context,
+                fallback,
             ),
+            clock_period_s=None,
+            laser_frequency_hz=None,
             repetition_storage_model="unresolved",
             dimension_status="Sequence detector route is unavailable",
         )
-    timing = read_timing(raw, sequence, detector, context)
+    timing = read_timing(raw, sequence, detector, context, fallback)
     scoped = replace(
         dataset,
         acquisition_timing=timing,
@@ -205,13 +221,26 @@ def attach_detector_metadata(
     scoped = replace(
         scoped, recorded_orientation=raw_image_orientation(raw, scoped)
     )
+    if scoped.spatial_sources:
+        spatial = tuple(
+            specific
+            if specific["source"].split("/", 1)[0]
+            in ("Detector", "SequenceItem")
+            else current
+            for current, specific in zip(
+                scoped.spatial_sources,
+                _voxel_sources(detector, sequence, raw),
+                strict=True,
+            )
+        )
+        scoped = replace(
+            scoped,
+            spatial_sources=spatial,
+            pixel_size_x_m=spatial[0]["spacingMetres"],
+            pixel_size_y_m=spatial[1]["spacingMetres"],
+        )
     if dataset.sequence_count <= 1:
         return scoped
-    spatial = (
-        _voxel_sources(detector, sequence, raw)
-        if dataset.storage_format == "lmsraw"
-        else dataset.spatial_sources
-    )
     return replace(
         scoped,
         line_repetitions=max(
@@ -220,17 +249,6 @@ def attach_detector_metadata(
         frame_repetitions=max(
             1, int(sequence.findtext("FrameRepetitions", "1"))
         ),
-        pixel_size_x_m=(
-            spatial[0]["spacingMetres"]
-            if dataset.storage_format == "lmsraw"
-            else dataset.pixel_size_x_m
-        ),
-        pixel_size_y_m=(
-            spatial[1]["spacingMetres"]
-            if dataset.storage_format == "lmsraw"
-            else dataset.pixel_size_y_m
-        ),
-        spatial_sources=spatial,
     )
 
 

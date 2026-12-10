@@ -2,6 +2,7 @@
 
 import json
 import struct
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,7 +25,10 @@ from leica_flim_converter.native_decoder import (
     decode_histogram_plane,
 )
 from leica_flim_converter.ptu_export import PtuExportOptions, export_ptu_blocks
+from leica_xml import parse_xml
 from tests.mosaic_fixture import mosaic_lif
+
+_SPARSE_CELLS = ((0, 0), (3, 0), (2, 2))
 
 
 def _edit_header(path: Path, old: str, new: str) -> Path:
@@ -38,6 +42,16 @@ def _edit_header(path: Path, old: str, new: str) -> Path:
         + data[end:]
     )
     return path
+
+
+def _flatten_tile_fields(path: Path) -> Path:
+    xml, _end = lif.parse_lif_header(path.read_bytes())
+    root = parse_xml(xml)
+    for attachment in root.findall(".//Attachment[@Name='TileScanInfo']"):
+        for index, tile in enumerate(attachment.findall("Tile")):
+            tile.set("FieldX", str(index))
+            tile.set("FieldY", "0")
+    return _edit_header(path, xml, ET.tostring(root, encoding="unicode"))
 
 
 @pytest.mark.parametrize(("columns", "rows"), [(2, 2), (3, 2), (1, 3)])
@@ -136,6 +150,81 @@ def test_mosaic_intensity_matrix(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize("swap", [False, True])
+def test_flat_fields_recover_stage_grid_with_gaps(tmp_path, swap):
+    """Preserve photon order while placing a sparse flat list."""
+    cells = ((0, 0), (1, 0), (3, 0), (1, 2), (0, 2), (0, 3), (3, 3))
+    source = _flatten_tile_fields(
+        mosaic_lif(tmp_path / "tiles.lif", cells=cells)
+    )
+    if swap:
+        _edit_header(source, 'SwapXY="0"', 'SwapXY="1"')
+    dataset = scan_lif(source)[0]
+    layout = dataset.mosaic
+    assert layout is not None
+    assert (layout.columns, layout.rows) == (4, 4)
+    assert layout.metadata()["placementSource"] == "Stage coordinates"
+    expected_cells = [(y, x) if swap else (x, y) for x, y in cells]
+    assert [(tile.column, tile.row) for tile in layout.tiles] == expected_cells
+    assert [(tile.field_x, tile.field_y) for tile in layout.tiles] == [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (4, 0),
+        (3, 0),
+        (5, 0),
+        (6, 0),
+    ]
+    for index, (x, y) in enumerate(expected_cells):
+        assert dataset.tile_label(index) == f"tile_r{y + 1:02d}_c{x + 1:02d}"
+        tile = tile_view(dataset, index)
+        cube = decode_histogram_plane(
+            tile, 0, bins=64, event_flag_mask=RAW_ALL_PHOTONS
+        )
+        assert cube.events == 36 * (index + 1)
+
+
+def test_flat_fields_with_irregular_stage_positions_keep_a_list(tmp_path):
+    """Keep stage identities for an irregular position list."""
+    cells = ((0, 0), (2, 0), (1, 2), (0, 5))
+    source = _flatten_tile_fields(
+        mosaic_lif(tmp_path / "list.lif", cells=cells)
+    )
+    dataset = scan_lif(source)[0]
+    assert dataset.mosaic is not None
+    assert dataset.mosaic.metadata()["placementSource"] == "Position list"
+    assert "grid unavailable" in dataset.mosaic.grid_label
+    assert dataset.tile_label(0) == "stage_position_001"
+    assert dataset.plane_row_range(0) == (0, 12)
+
+
+def test_flat_stage_grid_tolerates_subpixel_jitter(tmp_path):
+    """Fit the grid while preserving the original matched coordinate."""
+    source = _flatten_tile_fields(mosaic_lif(tmp_path / "jitter.lif"))
+    _edit_header(
+        source, 'PosX="1e-05" PosY="1e-05"', 'PosX="1.04e-05" PosY="1e-05"'
+    )
+    _edit_header(
+        source, "<X>1e-05</X><Y>1e-05</Y>", "<X>1.04e-05</X><Y>1e-05</Y>"
+    )
+    layout = scan_lif(source)[0].mosaic
+    assert (
+        layout is not None and layout.placement_source == "Stage coordinates"
+    )
+    last_corner = layout.tiles[2]
+    assert (last_corner.column, last_corner.row) == (1, 1)
+    assert last_corner.stage_x_m == pytest.approx(1.04e-5)
+
+
+def test_flat_field_strip_keeps_recorded_cells(tmp_path):
+    """Keep a genuine one-row scan in its recorded field order."""
+    source = mosaic_lif(tmp_path / "strip.lif", columns=5, rows=1)
+    dataset = scan_lif(source)[0]
+    assert dataset.mosaic is not None
+    assert dataset.mosaic.placement_source == "TileScanInfo fields"
+    assert (dataset.mosaic.columns, dataset.mosaic.rows) == (5, 1)
+
+
 @pytest.mark.parametrize(
     ("flip_x", "flip_y", "swap", "cells"),
     [
@@ -167,11 +256,95 @@ def test_mosaic_grid_orientation(
 
 
 @pytest.mark.parametrize(
+    "extra", ["self-closing", "child-image", "acquisition-image"]
+)
+def test_mosaic_attachment_ownership(tmp_path: Path, extra: str) -> None:
+    """Only the original acquisition image can supply tile geometry."""
+    source = mosaic_lif(tmp_path / "tiles.lif")
+    xml, _end = lif.parse_lif_header(source.read_bytes())
+    start = xml.index('<Attachment Name="TileScanInfo"')
+    stop = xml.index("</Attachment>", start) + len("</Attachment>")
+    attachment = xml[start:stop]
+    decoy = attachment.replace('FlipX="0"', 'FlipX="1"')
+    if extra == "child-image":
+        _edit_header(
+            source,
+            '<Element Name="Mosaic"><Data>',
+            '<Element Name="Mosaic"><Data>'
+            '<Element Name="Other image"><Data><Image>'
+            + decoy
+            + "</Image></Data></Element>",
+        )
+    else:
+        prefix = (
+            '<Attachment Name="Unrelated"/>'
+            if extra == "self-closing"
+            else decoy
+        )
+        _edit_header(source, attachment, prefix + attachment)
+    dataset = scan_lif(source)[0]
+    if extra == "acquisition-image":
+        assert dataset.mosaic is None
+        assert "TileScanInfo is ambiguous" in dataset.dimension_status
+        with pytest.raises(RuntimeError, match="TileScanInfo is ambiguous"):
+            decode_histogram_plane(dataset, 0, bins=64)
+    else:
+        assert dataset.mosaic is not None
+        assert dataset.plane_label(0) == "tile_r01_c01"
+
+
+def test_sparse_mosaic_intensity_with_grid_flags(tmp_path: Path) -> None:
+    """Flips and swaps retain gaps and the source stage order."""
+    cells = tuple((column - 2, row + 5) for column, row in _SPARSE_CELLS)
+    source = _edit_header(
+        mosaic_lif(tmp_path / "tiles.lif", cells=cells),
+        'FlipX="0" FlipY="0" SwapXY="0"',
+        'FlipX="1" FlipY="0" SwapXY="1"',
+    )
+    dataset = scan_lif(source)[0]
+    assert dataset.mosaic is not None
+    assert (dataset.mosaic.columns, dataset.mosaic.rows) == (3, 4)
+    assert [
+        dataset.plane_label(plane) for plane in range(dataset.plane_count)
+    ] == [
+        "tile_r01_c03",
+        "tile_r04_c03",
+        "tile_r03_c01",
+    ]
+    expected = np.zeros((8, 9))
+    expected[:2, 6:9] = 6
+    expected[6:8, 6:9] = 12
+    expected[4:6, :3] = 18
+    np.testing.assert_array_equal(
+        load_intensity(source.read_bytes(), dataset), expected
+    )
+
+
+def test_mosaic_attachment_after_photon_memory(tmp_path: Path) -> None:
+    """Find the original image after the FLIM child."""
+    source = mosaic_lif(tmp_path / "tiles.lif")
+    xml, _end = lif.parse_lif_header(source.read_bytes())
+    root = parse_xml(xml)
+    acquisition = root.find("Element")
+    assert acquisition is not None
+    data = acquisition.find("Data")
+    assert data is not None
+    acquisition.remove(data)
+    acquisition.append(data)
+    dataset = scan_lif(
+        _edit_header(source, xml, ET.tostring(root, encoding="unicode"))
+    )[0]
+    assert dataset.mosaic is not None
+    assert dataset.plane_label(0) == "tile_r01_c01"
+
+
+@pytest.mark.parametrize(
     ("old", "new", "reason"),
     [
         ('Name="TileScanInfo"', 'Name="Unknown"', "missing"),
-        ('FieldX="1" FieldY="0"', 'FieldX="0" FieldY="0"', "rectangular"),
-        ('FieldX="1"', 'FieldX="2"', "rectangular"),
+        ('FieldX="1" FieldY="0"', 'FieldX="0" FieldY="0"', "duplicated"),
+        ("<X>0.0</X>", "<X>0.0000000001</X>", "ambiguous"),
+        ("<X>1e-05</X><Y>0.0</Y>", "<X>0.0</X><Y>0.0</Y>", "ambiguous"),
         ("<X>0.0</X>", "<X>0.000123</X>", "ambiguous"),
         ('FlipX="0"', 'FlipX="2"', "orientation"),
         (
@@ -206,7 +379,6 @@ def test_mosaic_overlapping_rows(tmp_path: Path) -> None:
             plane_row_starts=(0, 11, 24, 36),
         ),
         xml,
-        xml,
     )
     assert invalid.repetition_storage_model == "unresolved"
     assert "distinct tiles" in invalid.dimension_status
@@ -221,9 +393,14 @@ def test_invalid_mosaic_frame_index(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mask", [256, 512, 1024])
-def test_tile_exports(tmp_path: Path, mask: int) -> None:
+@pytest.mark.parametrize(
+    "cells", [None, _SPARSE_CELLS], ids=["dense", "sparse"]
+)
+def test_tile_exports(
+    tmp_path: Path, mask: int, cells: tuple[tuple[int, int], ...] | None
+) -> None:
     """Exports retain tile positions and photon counts."""
-    dataset = scan_lif(mosaic_lif(tmp_path / "tiles.lif"))[0]
+    dataset = scan_lif(mosaic_lif(tmp_path / "tiles.lif", cells=cells))[0]
     images = export_ics_blocks(
         [dataset],
         tmp_path / "ics",
@@ -232,7 +409,7 @@ def test_tile_exports(tmp_path: Path, mask: int) -> None:
     ptus = export_ptu_blocks(
         [dataset], tmp_path / "ptu", PtuExportOptions(event_flag_mask=mask)
     )
-    assert len(images) == len(ptus) == 4
+    assert len(images) == len(ptus) == (len(cells) if cells else 4)
     for plane, (image, ptu) in enumerate(zip(images, ptus, strict=True)):
         assert image["status"] == ptu["status"] == "exported"
         cube = decode_histogram_plane(
@@ -253,10 +430,10 @@ def test_tile_exports(tmp_path: Path, mask: int) -> None:
             )
             assert metadata["mosaic"]["tileIndexZeroBased"] == plane
             assert (
-                metadata["mosaic"]["columns"]
-                == metadata["mosaic"]["rows"]
-                == 2
-            )
+                metadata["mosaic"]["columns"],
+                metadata["mosaic"]["rows"],
+            ) == ((4, 3) if cells else (2, 2))
+            assert metadata["mosaic"]["tileCount"] == len(images)
             assert dataset.plane_label(plane) in Path(result["path"]).stem
     failed = export_ics_blocks(
         [dataset],

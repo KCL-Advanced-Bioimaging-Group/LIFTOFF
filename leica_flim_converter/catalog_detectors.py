@@ -162,7 +162,7 @@ def sequence_context(
 def acquisition_context(xml: str, dataset: DatasetInfo) -> str:
     """Limit microscope settings to this acquisition's ancestry."""
     stack: list[int] = []
-    memory_index = xml.find(f'MemoryBlockID="{dataset.memory_id}"')
+    memory_index = lif.memory_id_offset(xml, dataset.memory_id)
     if memory_index < 0:
         return ""
     for match in re.finditer(
@@ -179,6 +179,25 @@ def acquisition_context(xml: str, dataset: DatasetInfo) -> str:
         if attributes.get("Name") == dataset.acquisition_name:
             return xml[start:memory_index]
     return ""
+
+
+def source_acquisition_xml(
+    xml: str, context: str, dataset: DatasetInfo
+) -> str | None:
+    """Retain the original element, including trailing settings."""
+    if not context:
+        return None
+    memory_index = lif.memory_id_offset(xml, dataset.memory_id)
+    start = memory_index - len(context)
+    depth = 0
+    for match in re.finditer(r"<Element\b[^>]*>|</Element\s*>", xml[start:]):
+        if match.group().startswith("</"):
+            depth -= 1
+            if depth == 0:
+                return xml[start : start + match.end()]
+        elif not match.group().endswith("/>"):
+            depth += 1
+    return context
 
 
 def _detector_settings(context: str, dataset: DatasetInfo) -> list[str]:

@@ -10,6 +10,42 @@ from .histogram_core import DecodeCancelled
 from .linked_intensity import read_intensity_plane
 
 
+def raw_format_error(dataset) -> str | None:
+    """Identify unsupported photon words before decoding."""
+    if dataset.detector_data_type not in (None, "PulseVersion2"):
+        return (
+            "Unsupported LMSRAW detector data type "
+            f"{dataset.detector_data_type!r}"
+        )
+    if not 1 <= dataset.detector_route_count <= 4:
+        return (
+            f"PulseVersion2 supports 1-4 routes, "
+            f"found {dataset.detector_route_count}"
+        )
+    if not 0 <= dataset.detector_route < dataset.detector_route_count:
+        return (
+            f"LMSRAW detector route {dataset.detector_route} is outside "
+            f"the {dataset.detector_route_count} recorded routes"
+        )
+    return None
+
+
+def validated_line_ends(stored: np.ndarray, payload_size: int) -> np.ndarray:
+    """Decode the offset table's validated exclusive row ends."""
+    if np.any(stored[:, 1]):
+        row = int(np.flatnonzero(stored[:, 1])[0])
+        raise RuntimeError(
+            f"Unsupported LMSRAW line-offset flags {stored[row, 1]} "
+            f"at row {row}"
+        )
+    ends = np.empty(len(stored), dtype=np.uint64)
+    ends[:-1] = stored[:-1, 0]
+    ends[-1] = payload_size
+    if np.any(ends == 0) or np.any(ends[1:] <= ends[:-1]):
+        raise RuntimeError("Invalid or non-monotonic LMSRAW line offsets")
+    return ends
+
+
 class RawPreparedReader:
     """Hold the compact row table while reading only requested photon
     rows.
@@ -18,21 +54,8 @@ class RawPreparedReader:
     def __init__(self, dataset) -> None:
         if dataset.storage_format != "lmsraw":
             raise ValueError("RawPreparedDecoder requires an LMSRAW dataset")
-        if dataset.detector_data_type not in (None, "PulseVersion2"):
-            raise RuntimeError(
-                "Unsupported LMSRAW detector data type: "
-                f"{dataset.detector_data_type}"
-            )
-        if not 1 <= dataset.detector_route_count <= 4:
-            raise RuntimeError(
-                "PulseVersion2 supports 1-4 detector routes, found"
-                " "
-                f"{dataset.detector_route_count}"
-            )
-        if not 0 <= dataset.detector_route < dataset.detector_route_count:
-            raise RuntimeError(
-                "LMSRAW detector index is outside the channel dimension"
-            )
+        if error := raw_format_error(dataset):
+            raise RuntimeError(error)
         if dataset.line_offsets_start is None:
             raise RuntimeError("LMSRAW block has no linked LineOffsets table")
         self.dataset = dataset
@@ -44,29 +67,36 @@ class RawPreparedReader:
             version, row_count, payload_size, reserved_a, reserved_b = (
                 struct.unpack("<5Q", header)
             )
+            if version != 1:
+                raise RuntimeError(
+                    f"Unsupported LMSRAW LineOffsets version {version}"
+                )
+            if reserved_a or reserved_b:
+                raise RuntimeError(
+                    "Unsupported LMSRAW LineOffsets header flags "
+                    f"{reserved_a}, {reserved_b}"
+                )
             if (
-                version != 1
-                or row_count != dataset.decoded_rows
+                row_count != dataset.decoded_rows
                 or payload_size != dataset.compressed_bytes
-                or reserved_a
-                or reserved_b
             ):
-                raise RuntimeError("Invalid LMSRAW LineOffsets header")
+                raise RuntimeError(
+                    f"Damaged LMSRAW LineOffsets header: "
+                    f"{row_count} rows, {payload_size} bytes"
+                )
+            if (
+                dataset.line_offsets_end is not None
+                and dataset.line_offsets_start + 40 + row_count * 16
+                > dataset.line_offsets_end
+            ):
+                raise RuntimeError(
+                    "Damaged LMSRAW LineOffsets table exceeds its block"
+                )
             table = handle.read(row_count * 16)
         if len(table) != row_count * 16:
             raise RuntimeError("Truncated LMSRAW LineOffsets table")
         stored = np.frombuffer(table, dtype="<u8").reshape(row_count, 2)
-        if np.any(stored[:, 1]):
-            raise RuntimeError("Unsupported nonzero LMSRAW line-offset flags")
-        self.ends = np.empty(row_count, dtype=np.uint64)
-        self.ends[:-1] = stored[:-1, 0]
-        self.ends[-1] = payload_size
-        if (
-            np.any(self.ends == 0)
-            or np.any(self.ends[1:] <= self.ends[:-1])
-            or int(self.ends[-1]) != dataset.compressed_bytes
-        ):
-            raise RuntimeError("Invalid or non-monotonic LMSRAW line offsets")
+        self.ends = validated_line_ends(stored, payload_size)
 
     def close(self) -> None:
         """Release owned native handles and mapped source resources."""

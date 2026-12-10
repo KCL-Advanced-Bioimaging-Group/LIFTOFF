@@ -25,8 +25,22 @@
       "emission_filter_band": "461 - 501 nm"
     },
     "MemBlock_9511": {
-      "pixel_size_x_m": 1.0,
-      "pixel_size_y_m": 1.0,
+      "height": 512,
+      "intensity_end": 363640598,
+      "total_photons": 87740751,
+      "dimension_status": "confirmed",
+      "repetition_storage_model": "frame-repeat-rows",
+      "dimension_records": [
+        {"DimID": "1", "NumberOfElements": "512", "Origin": "0.000000e+00", "Length": "2.460317e-04", "Unit": "m", "BitInc": "0", "BytesInc": "4"},
+        {"DimID": "2", "NumberOfElements": "512", "Origin": "0.000000e+00", "Length": "2.460317e-04", "Unit": "m", "BitInc": "0", "BytesInc": "2048"}
+      ],
+      "recoveredPlanes": {
+        "7": {"events": 85402441, "overflow": 1961, "sha256": "216c3232fd8b3ead92396e0714e3c8e0a8a03db203dcc5ea06a5c5c501c10468"},
+        "3": {"events": 82920125, "overflow": 1232, "sha256": "e6ccafe5b9b1c1ba79ea221224996611742ebaea0bfa42dc9c1a9851077ffc1c"},
+        "1": {"events": 78562397, "overflow": 1215, "sha256": "001ab60fa4f99f834e1a38d11ea3f6be31fbd24efdde527fb0486721c9083ada"}
+      },
+      "pixel_size_x_m": 4.814710371819961e-7,
+      "pixel_size_y_m": 4.814710371819961e-7,
       "channel_name": "461 - 501 nm",
       "detector_name": "HyD S 2",
       "detector_identifier": "2",
@@ -39,6 +53,11 @@
       "detector_name": "HyD S 2",
       "detector_identifier": "2",
       "emission_filter_band": "461 - 501 nm"
+    }
+  },
+  "Autofluorescence.lif": {
+    "MemBlock_353": {
+      "dimension_status": "Unsupported LMSRAW LineOffsets header flags 136, 0"
     }
   }
 }

@@ -17,7 +17,10 @@ from leica_flim_converter.optical_metadata import (
     read_emission_band,
     wavelength_label,
 )
-from leica_flim_converter.ptu_export import export_ptu_blocks
+from leica_flim_converter.ptu_export import (
+    export_ptu_blocks,
+    proposed_ptu_filenames,
+)
 from tests.compressed_fixture import mixed_compressed_lif
 from tests.test_reference_science import example_path
 
@@ -25,6 +28,16 @@ BOUNDS = ("565.59571609801003", "629.76875757121104")
 TARGETS = (
     f'TargetWaveLengthBegin="{BOUNDS[0]}" TargetWaveLengthEnd="{BOUNDS[1]}"'
 )
+
+
+def test_export_filenames_use_the_same_metadata_for_both_formats(tmp_path):
+    """Keep sequence, filter and detector in the shared default name."""
+    compressed = scan_lif(mixed_compressed_lif(tmp_path / "mixed.lif"))[0]
+    raw = replace(compressed, storage_format="lmsraw")
+    base = "Mixed compressed_seq01_Ex_555nm_565 - 630 nm_HyD X 3"
+    for dataset in (raw, compressed):
+        assert proposed_ics_filenames([dataset])[dataset.key] == base + ".ics"
+        assert proposed_ptu_filenames([dataset])[dataset.key] == base + ".ptu"
 
 
 def _setting(name: str, band: str, enabled: str = "1") -> str:

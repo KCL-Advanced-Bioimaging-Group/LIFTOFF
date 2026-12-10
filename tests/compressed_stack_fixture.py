@@ -73,9 +73,17 @@ def _stack_rows(spec):
     return rows
 
 
-def compressed_stack_lif(path: Path, spec: StackSpec = _DEFAULT_SPEC) -> Path:
+def compressed_stack_lif(
+    path: Path,
+    spec: StackSpec = _DEFAULT_SPEC,
+    *,
+    row_suffixes: dict[int, bytes] | None = None,
+) -> Path:
     """Reserve Z=3,T=2 planes while recording a verified prefix."""
-    compressed = _container(_stack_rows(spec))
+    rows = _stack_rows(spec)
+    for row, suffix in (row_suffixes or {}).items():
+        rows[row] += suffix
+    compressed = _container(rows)
     sizes = {"Z": 3, "T": 2, "C": 2}
     strides = {}
     size = 60

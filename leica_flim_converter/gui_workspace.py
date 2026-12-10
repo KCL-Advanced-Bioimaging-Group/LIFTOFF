@@ -99,13 +99,16 @@ class MainWindow(
         self, datasets, elapsed: float, error: str
     ) -> None:
         scanned_paths, self.pending_scan_paths = (self.pending_scan_paths, [])
+        indexed_paths = getattr(self.scan_worker, "indexed_paths", None)
+        if indexed_paths is not None:
+            scanned_paths = indexed_paths
         self._busy(False)
         self.block_list.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.scan_worker = None
         if self._closing:
             return
-        if error:
+        if error and (error == "Cancelled" or not scanned_paths):
             if error != "Cancelled":
                 QMessageBox.critical(self, "LIF indexing failed", error)
             self.status_label.setText(
@@ -139,7 +142,9 @@ class MainWindow(
             " total from "
             f"{len(self.loaded_sources)}"
             " open LIF file(s)"
+            + (" | Some sources failed to index" if error else "")
         )
+        self.status_label.setToolTip(error)
 
     def _tag_source_headers_2(self):
         """Attach the source path to each blue LIF header item."""
@@ -518,18 +523,19 @@ class MainWindow(
 
     def _bin_width_ps(self) -> float:
         """Label native-period previews using the acquisition clock."""
+        if self.cube is not None:
+            if self.cube.arrival_index_only:
+                return 0.0
+            if self.cube.time_grid is not None:
+                return self.cube.time_grid.step_s * 1e12
         selected = self.selected
-        if selected is not None and selected.clock_period_s:
-            if selected.clock_period_s > 0:
-                return selected.clock_period_s * 1e12
-        cube = self.cube
-        return (
-            1e12
-            / selected.laser_frequency_hz
-            / max(1, cube.counts.shape[0] if cube is not None else 128)
-            if selected is not None and selected.laser_frequency_hz
-            else 0.0
-        )
+        if (
+            selected is not None
+            and selected.clock_period_s
+            and selected.laser_frequency_hz
+        ):
+            return selected.clock_period_s * 1e12
+        return 0.0
 
     def export_ics(self) -> None:
         """Compute export ics."""

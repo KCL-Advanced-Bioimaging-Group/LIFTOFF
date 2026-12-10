@@ -69,21 +69,17 @@ def leica_name_parts(dataset: DatasetInfo) -> tuple[str, ...]:
 
 
 def proposed_ics_basename(dataset: DatasetInfo) -> str:
-    """Compute proposed ics basename."""
-    parts = leica_name_parts(dataset)
-    if dataset.storage_format == "lmsraw":
-        raw_parts = (
-            dataset.acquisition_name,
-            _sequence_name_part(dataset),
-            dataset.channel_name,
-            dataset.detector_name,
-        )
-        return sanitize_ics_basename(
-            "_".join(
-                value.strip() for value in raw_parts if value and value.strip()
-            )
-        )
-    return sanitize_ics_basename(parts[0] if parts else dataset.source.stem)
+    """Name an export from its recorded acquisition and detector."""
+    parts = (
+        dataset.acquisition_name,
+        _sequence_name_part(dataset),
+        dataset.channel_name,
+        dataset.detector_name,
+    )
+    name = "_".join(
+        value.strip() for value in parts if value and value.strip()
+    )
+    return sanitize_ics_basename(name or dataset.source.stem)
 
 
 def proposed_ics_filenames(datasets: Iterable[DatasetInfo]) -> dict[str, str]:

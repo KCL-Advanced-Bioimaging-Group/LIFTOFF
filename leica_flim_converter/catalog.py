@@ -18,42 +18,18 @@ from .catalog_detectors import (
     excitation_sources,
     excitation_wavelengths,
     sequence_context,
+    source_acquisition_xml,
 )
 from .catalog_index import IndexCancelled, _locate_blocks_mapped
-from .catalog_metadata import (
-    _block_dimensions,
-    _block_layout,
-    _block_timing,
-    _catalogue_groups,
-    _channel_dataset,
-)
+from .catalog_metadata import _catalogue_groups, catalogue_block
+from .catalog_structure import element_scopes
 from .dataset import DatasetInfo
 from .linked_intensity import read_intensity_plane, sum_intensity_planes
 from .raw_container import RawPreparedReader as RawPreparedDecoder
+from .threshold_recovery import attach_threshold_passes
 
 IndexProgress = Callable[[str], None]
 CancelCheck = Callable[[], bool]
-
-
-def _element_paths(xml: str) -> dict[str, tuple[str, ...]]:
-    """Recover ancestry from Leica headers that are not always strict
-    XML.
-    """
-    paths: dict[str, tuple[str, ...]] = {}
-    stack: list[str] = []
-    token = re.compile(
-        "<Element\\b([^>]*)>|</Element\\s*>|<Memory\\b([^>]*)/>"
-    )
-    for match in token.finditer(xml):
-        if match.group(1) is not None:
-            stack.append(lif.parse_attrs(match.group(1)).get("Name", ""))
-        elif match.group(2) is not None:
-            memory_id = lif.parse_attrs(match.group(2)).get("MemoryBlockID")
-            if memory_id:
-                paths[memory_id] = tuple(name for name in stack if name)
-        elif stack:
-            stack.pop()
-    return paths
 
 
 def _enrich_dataset(dataset: DatasetInfo, xml: str) -> DatasetInfo:
@@ -61,10 +37,13 @@ def _enrich_dataset(dataset: DatasetInfo, xml: str) -> DatasetInfo:
     line indexes.
     """
     context = acquisition_context(xml, dataset)
-    dataset = replace(
-        dataset,
-        source_acquisition_xml=_source_acquisition_xml(xml, context, dataset),
-    )
+    if dataset.source_acquisition_xml is None:
+        dataset = replace(
+            dataset,
+            source_acquisition_xml=source_acquisition_xml(
+                xml, context, dataset
+            ),
+        )
     if dataset.acquisition_timing is not None:
         timestamps = tuple(
             re.findall(
@@ -102,34 +81,13 @@ def _enrich_dataset(dataset: DatasetInfo, xml: str) -> DatasetInfo:
     )
 
 
-def _source_acquisition_xml(
-    xml: str, context: str, dataset: DatasetInfo
-) -> str | None:
-    """Retain the original element, including trailing settings."""
-    if not context:
-        return None
-    memory_index = xml.find(f'MemoryBlockID="{dataset.memory_id}"')
-    start = memory_index - len(context)
-    depth = 0
-    for match in re.finditer(r"<Element\b[^>]*>|</Element\s*>", xml[start:]):
-        if match.group().startswith("</"):
-            depth -= 1
-            if depth == 0:
-                return xml[start : start + match.end()]
-        elif not match.group().endswith("/>"):
-            depth += 1
-    return context
-
-
 def scan_lif(
     path: str | Path,
     progress: IndexProgress | None = None,
     cancelled: CancelCheck | None = None,
     allow_linear_fallback: bool = True,
 ) -> list[DatasetInfo]:
-    """Index FLIM datasets using sparse record seeks, independent of
-    payload size.
-    """
+    """Index FLIM data and verify supported early stops."""
     source = Path(path).expanduser().resolve()
     report = progress or (lambda _message: None)
     is_cancelled = cancelled or (lambda: False)
@@ -142,7 +100,7 @@ def scan_lif(
         mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data,
     ):
         xml, xml_end = lif.parse_lif_header(data)
-        element_paths = _element_paths(xml)
+        scopes = element_scopes(xml)
         blocks = _locate_blocks_mapped(
             data,
             lif.memory_declarations(xml),
@@ -152,28 +110,26 @@ def scan_lif(
             allow_linear_fallback,
         )
         index, flim_blocks = _catalogue_groups(
-            source, data, xml, blocks, element_paths
+            source, data, xml, blocks, scopes
         )
+        references = {item.memory_id: item for item in index.intensities}
         for block_index, block in enumerate(flim_blocks):
             if is_cancelled():
                 raise IndexCancelled("LIF indexing cancelled")
             report(
                 f"Cataloguing FLIM block {block_index + 1}/{len(flim_blocks)}"
             )
-            next_flim_offset = (
-                flim_blocks[block_index + 1].record_offset
-                if block_index + 1 < len(flim_blocks)
-                else len(data)
-            )
-            timing = _block_timing(index, block)
-            dimensions = _block_dimensions(timing)
-            layout = _block_layout(
-                index, block, next_flim_offset, timing, dimensions
-            )
-            for channel_index in range(layout.channel_count):
+            raw_context = index.context(block)
+            for dataset in catalogue_block(index, block):
+                intensity = references.get(dataset.intensity_memory_id or "")
                 result.append(
-                    _channel_dataset(
-                        index, block, timing, dimensions, layout, channel_index
+                    attach_threshold_passes(
+                        dataset,
+                        raw_context,
+                        intensity,
+                        index.context(intensity) if intensity else "",
+                        report,
+                        is_cancelled,
                     )
                 )
     return [_enrich_dataset(dataset, xml) for dataset in result]
@@ -237,7 +193,11 @@ def load_intensity_movie(dataset: DatasetInfo) -> np.ndarray | None:
 
 
 def _partial_explicit_candidate(dataset):
-    if dataset.sequence_count > 1 or dataset.stage_count > 1:
+    if (
+        dataset.sequence_count > 1
+        or dataset.stage_count > 1
+        or not dataset.dimension_status.startswith("row-count mismatch")
+    ):
         return False
     if (
         dataset.storage_format != "lmsraw"

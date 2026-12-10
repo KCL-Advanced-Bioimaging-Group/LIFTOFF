@@ -40,7 +40,6 @@ class ChannelPanel(TypedDict):
     image: QImage | None
     values: NDArray[np.uint64 | np.float64]
     events: int
-    backend: str
     elapsed: float
     nbytes: int
     dtype: str

@@ -65,7 +65,22 @@ def hex_prefix(data: bytes, n: int = 16) -> str:
 
 def parse_attrs(text: str) -> dict[str, str]:
     """Compute parse attrs."""
-    return dict(re.findall('([\\w:.-]+)="([^"]*)"', text))
+    return {
+        name: double if single == "" else single
+        for name, double, single in re.findall(
+            r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", text
+        )
+    }
+
+
+def memory_id_offset(xml: str, memory_id: str) -> int:
+    """Find the memory ID attribute independently of XML quote style."""
+    match = re.search(
+        r"""<Memory\b[^<>]*?(\bMemoryBlockID\s*=\s*(["'])"""
+        rf"""{re.escape(memory_id)}\2)[^<>]*/>""",
+        xml,
+    )
+    return match.start(1) if match else -1
 
 
 def parse_lif_header(buf: bytes | mmap.mmap) -> tuple[str, int]:

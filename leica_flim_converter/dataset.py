@@ -22,6 +22,28 @@ from .timing import AcquisitionTiming
 
 
 @dataclass(frozen=True)
+class PhotonThresholdStop:
+    """Evidence for recorded passes in a threshold-stopped image."""
+
+    saved_frame_repetitions: int
+    threshold: int
+    brightest_before_last: int
+    brightest_final: int
+
+    def metadata(self) -> dict:
+        """Describe the saved setting and threshold crossing."""
+        return {
+            "savedFrameRepetitions": self.saved_frame_repetitions,
+            "thresholdPhotonsPerPixel": self.threshold,
+            "brightestPixelBeforeFinalPass": self.brightest_before_last,
+            "brightestPixelAfterFinalPass": self.brightest_final,
+            "evidence": (
+                "Valid compressed row index and exact Leica intensity match"
+            ),
+        }
+
+
+@dataclass(frozen=True)
 # Flat declared metadata preserves the public dataset and sidecar
 # contract.
 # pylint: disable-next=too-many-instance-attributes,too-many-public-methods
@@ -97,6 +119,7 @@ class DatasetInfo:
     spatial_sources: tuple[dict, ...] = ()
     source_acquisition_xml: str | None = None
     recorded_orientation: RecordedOrientation | None = None
+    photon_threshold_stop: PhotonThresholdStop | None = None
 
     @cached_property
     def _selected_rate_metadata(self) -> dict:
@@ -239,6 +262,13 @@ class DatasetInfo:
         return (
             key if self.tile_index is None else f"{key}|tile{self.tile_index}"
         )
+
+    @property
+    def storage_format_label(self) -> str:
+        """Return the Leica name for this photon storage format."""
+        if self.storage_format == "compressed":
+            return "LMSCOMPRESSED"
+        return self.storage_format.upper()
 
     @property
     def display_name(self) -> str:
@@ -410,10 +440,12 @@ class DatasetInfo:
         return (t, z)
 
     def tile_label(self, index: int) -> str:
-        """Name a tile by its spatial cell rather than storage order."""
+        """Name a tile by its verified cell or stage position."""
         if self.mosaic is None:
             raise ValueError("No validated tile layout")
         tile = self.mosaic.tiles[index]
+        if self.mosaic.placement_source == "Position list":
+            return f"stage_position_{index + 1:03d}"
         return f"tile_r{tile.row + 1:02d}_c{tile.column + 1:02d}"
 
     def plane_label(

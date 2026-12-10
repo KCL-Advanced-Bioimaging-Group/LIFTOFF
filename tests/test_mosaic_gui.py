@@ -20,7 +20,7 @@ from leica_flim_converter.gui_intensity_levels import render_intensity
 from leica_flim_converter.gui_models import required_table_item
 from leica_flim_converter.linked_intensity import read_intensity_plane
 from tests.mosaic_fixture import mosaic_lif
-from tests.test_mosaic import _edit_header
+from tests.test_mosaic import _SPARSE_CELLS, _edit_header
 from tests.test_reference_science import example_path
 
 
@@ -189,6 +189,32 @@ def test_mosaic_matrix(
             int(window.histogram.graph_panels()[0]["series"][0][1].sum())
             == 360
         )
+
+
+def test_sparse_mosaic_display(
+    tmp_path: Path, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show empty cells without giving them pixel histograms."""
+    window = _open_mosaic(
+        mosaic_lif(tmp_path / "tiles.lif", cells=_SPARSE_CELLS),
+        "Mosaic",
+        qtbot,
+        monkeypatch,
+    )
+    panels = window._multichannel_channel_panels
+    assert panels is not None and len(panels) == 3
+    assert "3 tiles in a 4 x 3 grid" in window.fields["Dimensions"].text()
+    assert "photons across 3 tiles" in window.status_label.text()
+    image = window.image.image
+    assert image is not None
+    x, y = panels[0]["composite_x"], panels[0]["header_height"]
+    empty_x, empty_y = x + 3 + 4, y + 2 + 4
+    assert image.pixelColor(empty_x, empty_y) == QColor("#080b0d")
+    assert window.show_channel_pixel(x, y)
+    assert window.histogram.multichannel_scope == "Tile 1, 1: pixel (0, 0)"
+    assert window.show_channel_pixel(empty_x, empty_y)
+    assert window.histogram.hovered_mosaic_tile is None
+    assert window.histogram.multichannel_scope == "All Pixels"
 
 
 @pytest.mark.real_data

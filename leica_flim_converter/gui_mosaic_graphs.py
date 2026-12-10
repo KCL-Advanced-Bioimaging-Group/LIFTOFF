@@ -1,8 +1,39 @@
 """Pool tile histograms without changing their underlying image data."""
 
+import math
+
 import numpy as np
 
 from .reflection_processing import count_array
+
+
+def extend_mosaic_graph(
+    panel: dict, omitted: tuple[float, float] | None
+) -> dict:
+    """Show implicit trailing bins without padding the pixel cubes."""
+    bins = panel["mosaic_arrival_bins"]
+
+    def extend(values):
+        """Use zero outside the marked interval."""
+        if values.size == bins:
+            return values
+        padded = np.zeros(
+            bins, dtype=np.float64 if omitted is not None else values.dtype
+        )
+        padded[: values.size] = values
+        if omitted is not None:
+            start = max(values.size, math.ceil(omitted[0]))
+            padded[start : math.floor(omitted[1]) + 1] = np.nan
+        return padded
+
+    return {
+        **panel,
+        "values": extend(panel["values"]),
+        "series": [
+            (label, extend(values), color)
+            for label, values, color in panel.get("series", ())
+        ],
+    }
 
 
 def separated_mosaic_graphs(
@@ -39,20 +70,21 @@ def combined_mosaic_graphs(panels: list[dict]) -> list[dict]:
             )
             else np.uint64
         )
-        values = np.zeros_like(first["values"], dtype=dtype)
+        bins = max(len(tile["values"]) for tile in tiles)
+        values = np.zeros(bins, dtype=dtype)
         curves = {}
         for tile in tiles:
-            values += count_array(tile["values"])
+            values[: len(tile["values"])] += count_array(tile["values"])
             series = tile.get("series") or [
                 ("All pixels", tile["values"], tile["color"])
             ]
             for label, counts, color in series:
                 if label not in curves:
                     curves[label] = (
-                        np.zeros_like(counts, dtype=dtype),
+                        np.zeros(bins, dtype=dtype),
                         color,
                     )
-                curves[label][0][:] += count_array(counts)
+                curves[label][0][: len(counts)] += count_array(counts)
         result.append(
             {
                 **first,

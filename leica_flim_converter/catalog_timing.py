@@ -5,41 +5,76 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
+from leica_xml import parse_xml
+
 from .catalog_detectors import positive_number
 from .timing import AcquisitionTiming, TimingValue
 
 
 def read_timing(
-    raw: ET.Element, sequence: ET.Element, detector: ET.Element, context: str
+    raw: ET.Element,
+    sequence: ET.Element,
+    detector: ET.Element,
+    context: str,
+    fallback: AcquisitionTiming | None = None,
 ) -> AcquisitionTiming:
     """Retain exact values and the scope that supplied each field."""
-    scopes = (
-        (detector, "Detector"),
-        (sequence, "SequenceItem"),
-        (raw, "RawData"),
+    return _timing(
+        ((detector, "Detector"), (sequence, "SequenceItem"), (raw, "RawData")),
+        context,
+        fallback or AcquisitionTiming(),
     )
 
-    def quantity(tag: str, units: str = "s") -> TimingValue:
+
+def _data_scope(xml: str) -> ET.Element:
+    try:
+        data = parse_xml(xml).find("Data")
+    except ET.ParseError:
+        data = None
+    return data if data is not None else ET.Element("Data")
+
+
+def local_timing(context: str, acquisition: str | None) -> AcquisitionTiming:
+    """Read legacy timing from the owning elements' direct Data."""
+    return _timing(
+        (
+            (_data_scope(context + "</Element>"), "FLIM/Data"),
+            (_data_scope(acquisition or ""), "Acquisition/Data"),
+        ),
+        context,
+        AcquisitionTiming(),
+    )
+
+
+def _timing(
+    scopes: tuple[tuple[ET.Element, str], ...],
+    context: str,
+    fallback: AcquisitionTiming,
+) -> AcquisitionTiming:
+    def quantity(tag: str, default: TimingValue) -> TimingValue:
         for scope, name in scopes:
-            text = scope.findtext(tag)
-            # An explicit invalid field cannot borrow another scope's
-            # value.
-            if text is not None:
-                value = positive_number(text)
+            if nodes := scope.findall(tag):
+                values = {
+                    positive_number(node.text) if len(node) == 0 else None
+                    for node in nodes
+                }
+                value = values.pop() if len(values) == 1 else None
                 return TimingValue(
                     value,
-                    units,
+                    default.units,
                     f"{name}/{tag}",
                     "recorded" if value is not None else "unavailable",
                 )
-        return TimingValue(units=units)
+        return default
 
     return AcquisitionTiming(
-        clock=quantity("ClockPeriod"),
-        laser_frequency=quantity("LaserPulseFrequency", "Hz"),
-        pixel_dwell=quantity("PixelTime"),
-        line_period=quantity("LineTime"),
-        frame_period=quantity("FrameTime"),
+        clock=quantity("ClockPeriod", fallback.clock),
+        laser_frequency=quantity(
+            "LaserPulseFrequency", fallback.laser_frequency
+        ),
+        pixel_dwell=quantity("PixelTime", fallback.pixel_dwell),
+        line_period=quantity("LineTime", fallback.line_period),
+        frame_period=quantity("FrameTime", fallback.frame_period),
         timestamp_lists_xml=tuple(
             re.findall(
                 r"<TimeStampList\b[^>]*(?:/>|>.*?</TimeStampList>)",

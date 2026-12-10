@@ -26,6 +26,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QListWidgetItem
 
 from . import native_decoder, raw_decoder
+from .compressed_index import validate_python_compressed_setup
 from .dataset import DatasetInfo
 from .gui_mosaic import compose_mosaic_images
 from .optical_metadata import wavelength_label
@@ -115,11 +116,11 @@ def _esp_validate_dataset_2(dataset):
             with raw_decoder.RawPreparedDecoder(dataset):
                 pass
         elif dataset.storage_format == "compressed":
-            prepared = native_decoder.NativePreparedDecoder(dataset)
             try:
-                pass
-            finally:
-                prepared.close()
+                with native_decoder.NativePreparedDecoder(dataset):
+                    pass
+            except native_decoder.NativeDecoderUnavailableError:
+                validate_python_compressed_setup(dataset)
         else:
             raise RuntimeError(
                 f"unsupported Leica storage format: {dataset.storage_format}"
@@ -611,7 +612,7 @@ def _make_group_item_2(group):
         (f" x {first.frame_count:d} frames") if first.frame_count > 1 else ""
     )
     if first.mosaic is not None:
-        frames = f" | {first.mosaic.columns} x {first.mosaic.rows} tiles"
+        frames = f" | {first.mosaic.grid_label}"
     lines = [
         (
             f"{first.acquisition_name!s}"
@@ -804,7 +805,7 @@ def _fraction_to_slices_2(fraction, height, width):
     return (x0, y0, x1, y1)
 
 
-def _panel_roi_values_2(panel, fractions, combine=False):
+def _panel_roi_values_2(panel, fractions, combine=False, *, empty_bins=None):
     view = _panel_counts_view_2(panel)
     if view is None:
         return np.asarray(panel["values"]).reshape(-1)
@@ -816,7 +817,8 @@ def _panel_roi_values_2(panel, fractions, combine=False):
         is not None
     ]
     if not slices:
-        return np.zeros(view.shape[0], dtype=count_dtype(view))
+        # Tiles outside the ROI contribute zero across the shared axis.
+        return np.zeros(empty_bins or view.shape[0], dtype=count_dtype(view))
     if not combine:
         x0, y0, x1, y1 = slices[0]
         return view[:, y0:y1, x0:x1].sum(axis=(1, 2), dtype=count_dtype(view))

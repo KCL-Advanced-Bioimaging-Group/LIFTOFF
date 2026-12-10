@@ -19,6 +19,7 @@ from .event_flags import (
     normalize_selection,
 )
 from .histogram_core import (
+    CompressedPhotonCoordinateError,
     DecodeCancelled,
     HistogramCube,
     align_cube_to_linked_intensity,
@@ -31,7 +32,8 @@ from .raw_decoder import RawPreparedDecoder
 from .raw_selection import decode_selected_raw
 from .timing import TimeGrid
 
-API_VERSION = 6
+API_VERSION = 7
+_INVALID_PHOTON_COORDINATE = -3
 
 
 class NativeDecoderUnavailableError(RuntimeError):
@@ -52,6 +54,8 @@ class NativeDecodeResult(ctypes.Structure):
         ("overflow_count", ctypes.c_uint64),
         ("output_bits", ctypes.c_uint32),
         ("elapsed_seconds", ctypes.c_double),
+        ("invalid_photon_row", ctypes.c_uint32),
+        ("invalid_photon_x", ctypes.c_uint64),
     ]
 
 
@@ -237,7 +241,7 @@ class NativePreparedDecoder:
 
     def decode_plane(
         self,
-        linear_plane: int,
+        linear_plane: int | None,
         bins: int = 128,
         threads: int | None = None,
         progress: Callable[[str], None] | None = None,
@@ -245,24 +249,66 @@ class NativePreparedDecoder:
         event_flag_mask: int = PRIMARY_EVENT_FLAGS,
         grid: TimeGrid | None = None,
     ) -> HistogramCube:
-        """Compute decode plane."""
-        if not 0 <= linear_plane < self.dataset.plane_count:
-            raise IndexError(linear_plane)
+        """Decode one plane or sum the dataset's indexed planes."""
+        dataset = self.dataset
+        if (
+            linear_plane is None
+            and dataset.mosaic is not None
+            and dataset.tile_index is None
+        ):
+            raise ValueError(
+                "Select a mosaic tile; stage positions cannot be summed"
+            )
+        ranges = (
+            tuple(
+                dataset.plane_row_range(i) for i in range(dataset.plane_count)
+            )
+            if linear_plane is None
+            else (dataset.plane_row_range(linear_plane),)
+        )
+        if not ranges:
+            raise ValueError("No indexed planes to decode")
         thread_count = max(
             1, int(threads or self.library.leica_recommended_threads())
         )
-        counts = np.zeros(
-            (bins, self.dataset.height, self.dataset.width), dtype=np.uint32
+        period = native_period_bins(
+            dataset.clock_period_s, dataset.laser_frequency_hz
+        )
+        mask = compressed_route_mask(
+            normalize_selection(event_flag_mask, dataset.storage_format),
+            dataset.detector_route,
+        )
+        lookup = grid.lookup() if grid is not None else None
+        buffer = np.empty(
+            (bins, dataset.height, dataset.width), dtype=np.uint32
+        )
+        cube = HistogramCube(
+            event_flag_mask=event_flag_mask,
+            included_event_flags=marker_labels(
+                event_flag_mask, dataset.detector_route
+            ),
+            time_grid=grid,
+            counts=buffer,
+            events=0,
+            overflow_events=0,
+            period_bins=grid.bins if grid is not None else period,
+            decoded_rows=0,
+            backend="native-range",
+            thread_count=thread_count,
+            output_bits=32,
+            source_dataset_key=dataset.key,
+            linear_plane=linear_plane,
         )
         cancel_flag = ctypes.c_uint32(0)
 
+        @ProgressCallback
         def report(completed: int, total: int, _user_data) -> None:
             """Compute report."""
             if cancelled and cancelled():
                 cancel_flag.value = 1
             if progress:
                 progress(
-                    "Native plane decoder: "
+                    "Native indexed decoder: "
                     f"{completed}"
                     "/"
                     f"{total}"
@@ -271,77 +317,71 @@ class NativePreparedDecoder:
                     " threads)"
                 )
 
-        callback = ProgressCallback(report)
         result = NativeDecodeResult()
         error = ctypes.create_string_buffer(2048)
-        first_row, row_count = self.dataset.plane_row_range(linear_plane)
-        lookup = grid.lookup() if grid is not None else None
-        status = self.library.leica_decode_row_range(
-            self.context,
-            first_row,
-            row_count,
-            self.dataset.width,
-            self.dataset.height,
-            bins,
-            native_period_bins(
-                self.dataset.clock_period_s, self.dataset.laser_frequency_hz
-            ),
-            lookup.ctypes.data if lookup is not None else None,
-            lookup.size if lookup is not None else 0,
-            self.dataset.line_repetitions,
-            _native_row_model(self.dataset),
-            compressed_route_mask(
-                normalize_selection(
-                    event_flag_mask, self.dataset.storage_format
-                ),
-                self.dataset.detector_route,
-            ),
-            thread_count,
-            counts.ctypes.data,
-            counts.nbytes,
-            callback,
-            None,
-            ctypes.byref(cancel_flag),
-            ctypes.byref(result),
-            error,
-            len(error),
-        )
-        if status == 1:
-            raise DecodeCancelled("Native plane decode cancelled")
-        if status != 0:
-            message = (
-                error.value.decode("utf-8", errors="replace")
-                or f"native status {status}"
+        for first_row, row_count in ranges:
+            if cancelled and cancelled():
+                raise DecodeCancelled("Native indexed decode cancelled")
+            status = self.library.leica_decode_row_range(
+                self.context,
+                first_row,
+                row_count,
+                dataset.width,
+                dataset.height,
+                bins,
+                period,
+                lookup.ctypes.data if lookup is not None else None,
+                lookup.size if lookup is not None else 0,
+                dataset.line_repetitions,
+                _native_row_model(dataset),
+                mask,
+                thread_count,
+                buffer.ctypes.data,
+                buffer.nbytes,
+                report,
+                None,
+                ctypes.byref(cancel_flag),
+                ctypes.byref(result),
+                error,
+                len(error),
             )
-            raise RuntimeError(f"Native Leica plane decode failed: {message}")
-        reference = self.reference_events(linear_plane)
-        cube = HistogramCube(
-            event_flag_mask=event_flag_mask,
-            included_event_flags=marker_labels(
-                event_flag_mask, self.dataset.detector_route
-            ),
-            time_grid=grid,
-            counts=counts,
-            events=int(result.photon_count),
-            overflow_events=int(result.overflow_count),
-            period_bins=grid.bins
-            if grid is not None
-            else native_period_bins(
-                self.dataset.clock_period_s, self.dataset.laser_frequency_hz
-            ),
-            decoded_rows=int(result.decoded_rows),
-            backend="native-range",
-            elapsed_seconds=float(result.elapsed_seconds),
-            thread_count=thread_count,
-            output_bits=int(result.output_bits),
-            reference_events=reference,
-            source_dataset_key=self.dataset.key,
-            linear_plane=linear_plane,
-            event_difference=int(result.photon_count) - reference
-            if reference is not None
-            else None,
+            if status == 1:
+                raise DecodeCancelled("Native indexed decode cancelled")
+            if status == _INVALID_PHOTON_COORDINATE:
+                raise CompressedPhotonCoordinateError(
+                    result.invalid_photon_row,
+                    result.invalid_photon_x,
+                    dataset.width,
+                    dataset,
+                )
+            if status != 0:
+                message = (
+                    error.value.decode("utf-8", errors="replace")
+                    or f"native status {status}"
+                )
+                raise RuntimeError(
+                    f"Native Leica indexed decode failed: {message}"
+                )
+            if cube.decoded_rows:
+                np.add(cube.counts, buffer, out=buffer)
+                if np.any(buffer < cube.counts):
+                    raise OverflowError("uint32 histogram overflow")
+                cube.counts, buffer = buffer, cube.counts
+            elif len(ranges) > 1:
+                buffer = np.empty_like(buffer)
+            cube.decoded_rows += int(result.decoded_rows)
+            cube.events += int(result.photon_count)
+            cube.overflow_events += int(result.overflow_count)
+            cube.elapsed_seconds += float(result.elapsed_seconds)
+        reference = (
+            dataset.total_photons
+            if linear_plane is None
+            else self.reference_events(linear_plane)
         )
-        return align_cube_to_linked_intensity(cube, self.dataset, linear_plane)
+        cube.reference_events = reference
+        if reference is not None:
+            cube.event_difference = cube.events - reference
+        return align_cube_to_linked_intensity(cube, dataset, linear_plane)
 
 
 def native_decoder_info() -> dict:
@@ -432,6 +472,13 @@ def _decode_native(
     )
     if status == 1:
         raise DecodeCancelled("Native histogram decode cancelled")
+    if status == _INVALID_PHOTON_COORDINATE:
+        raise CompressedPhotonCoordinateError(
+            result.invalid_photon_row,
+            result.invalid_photon_x,
+            dataset.width,
+            dataset,
+        )
     if status != 0:
         message = (
             error.value.decode("utf-8", errors="replace")
@@ -504,6 +551,19 @@ def decode_histogram_cube(
         )
     if prefer_native:
         try:
+            if dataset.plane_row_ranges and dataset.plane_row_ranges != (
+                (0, dataset.decoded_rows),
+            ):
+                with NativePreparedDecoder(dataset) as prepared:
+                    return prepared.decode_plane(
+                        None,
+                        bins,
+                        threads,
+                        progress,
+                        cancelled,
+                        event_flag_mask,
+                        grid,
+                    )
             return _decode_native(
                 dataset,
                 bins,

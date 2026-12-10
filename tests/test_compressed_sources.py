@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from leica_flim_converter.catalog import scan_lif
+from leica_flim_converter.catalog import DatasetInfo, scan_lif
+from leica_flim_converter.event_flags import COMPRESSED_MODES, RAW_MODES
 from leica_flim_converter.export_inspection import inspect_ptu, read_ics
 from leica_flim_converter.histogram import decode_histogram_cube
 from leica_flim_converter.ics_export import IcsExportOptions, export_ics_blocks
@@ -124,6 +125,37 @@ def test_compressed_pair_exports(tmp_path: Path, mask: int) -> None:
         )
         assert (
             sidecar["sequence"]["localDetectorRoute"] == dataset.detector_route
+        )
+
+
+@pytest.mark.parametrize(
+    ("raw_mode", "compressed_mode"),
+    tuple(zip(RAW_MODES, COMPRESSED_MODES, strict=True)),
+)
+def test_mixed_ptu_batch_translates_named_mode(
+    raw_dataset: DatasetInfo,
+    tmp_path: Path,
+    raw_mode: int,
+    compressed_mode: int,
+) -> None:
+    """Accept either format's mode IDs in a shared batch."""
+    compressed = scan_lif(mixed_compressed_lif(tmp_path / "source.lif"))[0]
+    datasets = [raw_dataset, compressed]
+    results_by_mode = [
+        export_ptu_blocks(
+            datasets,
+            tmp_path / str(mask),
+            PtuExportOptions(
+                event_flag_mask=mask,
+            ),
+        )
+        for mask in (raw_mode, compressed_mode)
+    ]
+    for actual, expected in zip(*results_by_mode, strict=True):
+        assert actual["status"] == expected["status"] == "exported"
+        assert (
+            inspect_ptu(Path(actual["path"])).record_sha256
+            == inspect_ptu(Path(expected["path"])).record_sha256
         )
 
 

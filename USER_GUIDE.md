@@ -156,13 +156,24 @@ not used to draw the frequency curve, since it distorts histogram shapes.
 Shift-drag also pans. Zooming and panning change the view while keeping ROI
 coordinates in image data space. Escape exits the current navigation tool.
 
+Stacks in both Leica storage formats open on their first recorded plane.
+Choose **Summed overview** in the plane selector to combine recorded T/Z planes.
+For mosaics, the overview sums each tile separately.
+When physical timing is unavailable, either format can show encoded arrival
+indices. Every tile in a channel shares the same arrival-index axis and
+reflection interval, with zero counts in empty trailing bins before filtering.
+For LMSRAW, choose **First Photons** or **Single-event Photons** if the clock
+or detector dead time needed for **All Photons** is unavailable.
+
 ICS and PTU dialogs share compact acquisition rows, detector/filter labels, T/Z
 menus, selection controls, and preflight status. The T/Z menu expands individual
 planes while retaining their selections. **Ready** means the source, metadata,
 and index support the requested export; **Failed** includes a diagnostic tooltip
-and disables that row. Filenames identify detector/filter, selected plane, and
-nondefault photon selection. Existing files are suffixed or skipped according to
-the chosen collision policy.
+and disables that row. Both Leica storage formats use the recorded acquisition,
+sequence, emission filter, and detector in filenames where available. For split
+exports, filenames also identify the selected plane where applicable. A
+nondefault photon selection adds a suffix. Existing files are suffixed or
+skipped according to the chosen collision policy.
 
 ICS exports offer power-of-two bin counts from 16 to 32768, plus Native timing.
 Choices above the calculated native window are greyed out. **GZip** is the
@@ -174,12 +185,20 @@ Their macrotime is reconstructed from the raster acquisition; see the scientific
 contracts before interpreting it as a hardware timestamp. Partial acquisitions
 export only indexed data and record the actual and nominal row counts.
 
+For supported compressed scans stopped by a photon threshold, LIFTOFF
+shows the verified number of recorded frame passes. ICS and PTU preserve
+the saved Leica repetition setting alongside that count.
+
 LAS X Navigator mosaics open as a matrix of separate tiles, with row labels
 along the left edge and column labels along the top. For example, **R1 (4)**
 in **HCC1954 mS3-mitoPyr-ShadowR.lif** shows a 2 × 2 matrix,
 with each tile retaining its 1024 × 1024 pixels. The matrix follows the
-recorded stage positions, including scans stored in a snake pattern. It is
-an unstitched view; overlapping image areas are retained in each tile.
+recorded stage positions, including scans stored in a snake pattern.
+Sparse scans show unoccupied grid cells as blank. Overlapping image
+areas are retained in each separate, unstitched tile.
+When LAS X stores a flat position list, LIFTOFF uses verified stage
+coordinates to place the tiles in a grid. If a 2D grid cannot be
+verified, the viewer can show the tiles as individual stage positions.
 
 Within each tile or standalone image, supported recorded FLIM orientation
 settings align the preview, pixel inspection, ROIs and the ICS export. LIFTOFF
@@ -386,4 +405,6 @@ previous raster convention. Sync periods per pixel affect only synthetic timing.
 Neither option restores original individual photon timestamps. Actual recorded
 scan timing, tile/repetition identities, and raw timestamp metadata are retained
 in each JSON sidecar. Missing arrival-clock or laser-rate calibration prevents a
-calibrated export and is shown as **Unavailable**.
+calibrated export and is shown as **Unavailable**. PTU keeps the recorded
+raster orientation. Its JSON sidecar records the display transform when
+available, so a downstream reader can align the PTU raster with the preview.

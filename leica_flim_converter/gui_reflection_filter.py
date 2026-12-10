@@ -275,12 +275,10 @@ class ReflectionPhotonFilter(QWidget):
             ):
                 panel = source.copy()
                 counts = source["cube"].counts
-                bounds = markers.omitted(
-                    markers.graph_key(graph, counts.shape[0], index)
-                )
+                key = markers.graph_key(graph, counts.shape[0], index)
+                bounds = markers.omitted(key)
                 if bounds is not None:
                     original = source["cube"]
-                    key = markers.graph_key(graph, counts.shape[0], index)
                     derived = corrected_cube(
                         original,
                         bounds,

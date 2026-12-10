@@ -16,6 +16,8 @@ typedef void (*leica_progress_callback)(uint32_t completed_rows,
                                         uint32_t total_rows,
                                         void* user_data);
 
+enum { LEICA_INVALID_PHOTON_COORDINATE = -3 };
+
 typedef struct leica_decode_result {
     uint32_t width;
     uint32_t height;
@@ -25,6 +27,8 @@ typedef struct leica_decode_result {
     uint64_t overflow_count;
     uint32_t output_bits;
     double elapsed_seconds;
+    uint32_t invalid_photon_row;
+    uint64_t invalid_photon_x;
 } leica_decode_result;
 
 LEICA_API uint32_t leica_decoder_api_version(void);
@@ -50,6 +54,7 @@ LEICA_API int leica_prepare_block(
     char* error_message,
     uint32_t error_message_capacity);
 
+// API v7: LEICA_INVALID_PHOTON_COORDINATE reports the encoded row and X in result.
 // API v6: arrival_bins optionally maps native indices to calibrated bins;
 // negative or out-of-table entries are excluded and counted as overflow.
 // API v5: event_flag_mask has four class bits per detector route (0..7).
@@ -79,7 +84,7 @@ LEICA_API int leica_decode_row_range(
 
 LEICA_API void leica_release_block(void* decoder_context);
 
-// Returns 0 on success, 1 on cancellation, and a negative value on error.
+// Uses the same success, cancellation and error results as leica_decode_row_range.
 LEICA_API int leica_decode_histogram(
     const uint8_t* compressed_block,
     uint64_t compressed_size,

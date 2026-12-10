@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,17 @@ from .histogram_core import HistogramCube
 
 if TYPE_CHECKING:
     from .gui_reflection_filter import ReflectionPhotonFilter
+
+_DECODER_NAMES = {
+    "native": "native",
+    "native-range": "native indexed",
+    "lmsraw-native-all-valid": "native",
+    "lmsraw-native-event-filter": "native",
+    "calibrated-stream": "Python",
+    "arrival-index-stream": "Python",
+    "lmsraw-selection-python": "Python",
+    "python": "Python",
+}
 
 
 class WorkspaceState(QMainWindow):
@@ -105,6 +117,40 @@ class WorkspaceState(QMainWindow):
 
     def _set_decoder_time(self, detail: str = "—") -> None:
         self.decode_time_label.setText(f"Decoder time: {detail}")
+
+    def _set_decoder_status(
+        self, decoded: Iterable[tuple[DatasetInfo, HistogramCube]]
+    ) -> None:
+        """Show the actual decoder and preview details."""
+        summaries = {}
+        details = {}
+        for dataset, cube in decoded:
+            engine = _DECODER_NAMES.get(cube.backend, cube.backend)
+            summary = f"{dataset.storage_format_label} {engine}"
+            threads = (
+                "1 thread"
+                if cube.thread_count == 1
+                else f"up to {cube.thread_count} threads"
+            )
+            arrival = (
+                " · encoded arrival indices" if cube.arrival_index_only else ""
+            )
+            summaries[summary] = None
+            details[
+                f"{dataset.storage_format_label} · {cube.backend} · "
+                f"{threads}{arrival}"
+            ] = None
+        caption = (
+            next(iter(summaries))
+            if len(summaries) == 1
+            else "multiple backends"
+        )
+        self.backend_label.setText(f"Decoder: {caption}")
+        self.backend_label.setToolTip(
+            "<qt>"
+            + "<br>".join(escape(detail) for detail in details)
+            + "</qt>"
+        )
 
     def _groups_for_window_2(self) -> list[list[DatasetInfo]]:
         """Implemented by the owning workspace component."""

@@ -33,6 +33,25 @@ class MosaicLayout:
     flip_x: bool = False
     flip_y: bool = False
     swap_xy: bool = False
+    placement_source: str = "TileScanInfo fields"
+
+    @property
+    def grid_label(self) -> str:
+        """Describe the display extent and count the recorded tiles."""
+        shape = f"{self.columns} x {self.rows}"
+        count = len(self.tiles)
+        if self.placement_source == "Position list":
+            return f"{count} stage positions (grid unavailable)"
+        if count == self.columns * self.rows:
+            return f"{shape} tiles"
+        return f"{count} tiles in a {shape} grid"
+
+    def tile_title(self, index: int) -> str:
+        """Label a verified cell or an unplaced stage position."""
+        tile = self.tiles[index]
+        if self.placement_source == "Position list":
+            return f"Stage position {index + 1}"
+        return f"Tile {tile.row + 1}, {tile.column + 1}"
 
     def metadata(self, tile_index: int | None = None) -> dict:
         """Keep stage coordinates and matrix interpretation explicit."""
@@ -43,6 +62,7 @@ class MosaicLayout:
             "tileIndexZeroBased": tile_index,
             "displayMode": "separate unstitched tiles",
             "metadataSource": "TileScanInfo and RawData stage positions",
+            "placementSource": self.placement_source,
             "flipX": self.flip_x,
             "flipY": self.flip_y,
             "swapXY": self.swap_xy,

@@ -14,7 +14,6 @@ from .gui_workers import DecodeWorker
 from .gui_workspace_state import WorkspaceState
 from .histogram_core import HistogramCube
 from .mosaic_views import tile_view
-from .native_decoder import native_decoder_info
 
 
 class WorkspacePreview(WorkspaceState):
@@ -46,18 +45,7 @@ class WorkspacePreview(WorkspaceState):
         self.decode_started = perf_counter()
         self._set_decoder_time("0.0 s elapsed")
         self.timer.start(100)
-        info = native_decoder_info()
-        self.backend_label.setText(
-            (
-                "Decoder: LMSRAW native"
-                if info.get("rawAvailable")
-                else "Decoder: LMSRAW stream (1 thread)"
-            )
-            if self.selected.storage_format == "lmsraw"
-            else "Decoder: native"
-            if info["available"]
-            else "Decoder: Python fallback"
-        )
+        self.backend_label.setText("Decoder: preparing")
         self.decode_worker = DecodeWorker(
             self.selected,
             self.thread_spin.value(),
@@ -186,7 +174,6 @@ class WorkspacePreview(WorkspaceState):
             "image": image_copy,
             "values": _histogram_values_2(cube, dataset),
             "events": int(getattr(cube, "events", 0)),
-            "backend": str(getattr(cube, "backend", "unknown")),
             "elapsed": float(getattr(cube, "elapsed_seconds", 0.0)),
             "nbytes": (np.asarray(cube.counts).nbytes),
             "dtype": str(np.asarray(cube.counts).dtype),
@@ -213,18 +200,22 @@ class WorkspacePreview(WorkspaceState):
         self.cube = cube
         self.image.set_counts(cube.intensity)
         self.progress.setValue(100)
-        self.backend_label.setText(f"Decoder: {cube.backend}")
         if self.selected:
+            self._set_decoder_status(((self.selected, cube),))
             self.decode_failures.pop(self.selected.key, None)
         self.fields["Histogram cube"].setText(
             f"{cube.counts.nbytes / 1048576:.1f} MB, uint{cube.output_bits}"
         )
         self.fields["Histogram cube"].setToolTip(
-            f"Arrival window excludes {cube.overflow_events:,} "
-            "selected photons; "
-            "Native timing exports use this window; "
-            "numeric ICS exports use a power-of-two native window "
-            "calculated from the repetition rate."
+            "This preview uses encoded arrival indices. Calibrated exports "
+            "require the recorded clock and laser frequency."
+            if cube.arrival_index_only
+            else (
+                f"Arrival window excludes {cube.overflow_events:,} "
+                "selected photons. Native timing exports use this window. "
+                "Numeric ICS exports use a power-of-two native window "
+                "calculated from the repetition rate."
+            )
         )
         self.fields["Threads"].setText(str(cube.thread_count))
         self._set_decoder_time(f"{cube.elapsed_seconds:.3f} s")
@@ -238,6 +229,8 @@ class WorkspacePreview(WorkspaceState):
             if cube.overflow_events
             else ""
         )
+        if cube.arrival_index_only:
+            status += " | Uncalibrated arrival-bin preview"
         warning = cube.spatial_orientation_warning
         self.status_label.setText(
             f"Orientation warning. {warning} | {status}" if warning else status

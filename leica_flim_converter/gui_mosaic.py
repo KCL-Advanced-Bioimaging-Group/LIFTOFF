@@ -4,12 +4,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 
 
-def _tile_label(tile):
-    return f"Tile {tile.row + 1}, {tile.column + 1}"
-
-
 def _tile_title(dataset, multiple):
-    title = _tile_label(dataset.mosaic.tiles[dataset.tile_index])
+    title = dataset.mosaic.tile_title(dataset.tile_index)
     if multiple:
         title += (
             f"\nEx. {dataset.excitation_label}\n"
@@ -29,6 +25,17 @@ def _label_font(lines, length):
         ):
             return font
         size -= 1
+
+
+def _edge_tiles(layout):
+    """Find the first occupied cell in each column and row."""
+    top, left = {}, {}
+    for index, tile in sorted(
+        enumerate(layout.tiles), key=lambda pair: (pair[1].row, pair[1].column)
+    ):
+        top.setdefault(tile.column, index)
+        left.setdefault(tile.row, index)
+    return top, left
 
 
 def compose_mosaic_images(panels) -> QImage:
@@ -51,17 +58,16 @@ def compose_mosaic_images(panels) -> QImage:
     top_font = _label_font(
         [line for title in titles for line in title.splitlines()], width
     )
+    top, left = _edge_tiles(layout)
     side_font = _label_font(
-        [_tile_label(tile) for tile in layout.tiles if tile.column == 0],
-        height,
+        [layout.tile_title(index) for index in left.values()], height
     )
     header = QFontMetrics(top_font).height() * (3 if multiple else 1) + gap * 2
     gutter = QFontMetrics(side_font).height() + gap * 2
-    cell_width, cell_height = width + gap, height + gap
-    matrix_stride = gutter + cell_width * layout.columns
+    matrix_stride = gutter + (width + gap) * layout.columns
     image = QImage(
         matrix_stride * len(pairs) - gap,
-        header + cell_height * layout.rows - gap,
+        header + (height + gap) * layout.rows - gap,
         QImage.Format.Format_RGB32,
     )
     image.fill(QColor("#080b0d"))
@@ -72,15 +78,15 @@ def compose_mosaic_images(panels) -> QImage:
         dataset = panel["dataset"]
         tile = layout.tiles[dataset.tile_index]
         matrix_left = pairs.index(dataset.pair_key) * matrix_stride
-        x = matrix_left + gutter + tile.column * cell_width
-        y = tile.row * cell_height
-        if tile.row == 0:
+        x = matrix_left + gutter + tile.column * (width + gap)
+        y = tile.row * (height + gap)
+        if dataset.tile_index == top[tile.column]:
             painter.drawText(
                 QRectF(x, 0, width, header),
                 Qt.AlignmentFlag.AlignCenter,
                 title,
             )
-        if tile.column == 0:
+        if dataset.tile_index == left[tile.row]:
             painter.save()
             painter.setFont(side_font)
             painter.translate(matrix_left, y + header + height)
@@ -88,7 +94,7 @@ def compose_mosaic_images(panels) -> QImage:
             painter.drawText(
                 QRectF(0, 0, height, gutter),
                 Qt.AlignmentFlag.AlignCenter,
-                _tile_label(tile),
+                layout.tile_title(dataset.tile_index),
             )
             painter.restore()
         painter.drawImage(x, y + header, panel["image"])

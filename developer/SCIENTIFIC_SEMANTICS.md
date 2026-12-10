@@ -105,8 +105,9 @@ Histogram accumulation checks uint16 promotion and uint32 overflow before
 publishing counts. Summaries and ROI accumulation use uint64. The acquisition's
 FLIM `RawData` pixel orientation takes precedence where the decoder mapping
 has been validated. Three false flags preserve encoded orientation. For square
-LMSRAW PulseVersion2 images, `SwapImageXY=true`, `InvertImageX=false` and
-`InvertImageY=true` map to a clockwise quarter-turn. The mapping applies to
+LMSRAW and LMSCOMPRESSED PulseVersion2 images, `SwapImageXY=true`,
+`InvertImageX=false` and `InvertImageY=true` map to a clockwise
+quarter-turn. The mapping applies to
 the complete histogram cube, including pixels used for hover, ROI and ICS.
 Navigator grid flags specify tile placement independently.
 
@@ -127,6 +128,10 @@ all spatial pixels of each recorded channel, irrespective of the pixel or ROI
 currently displayed, using a separate floating-point array. Mosaics pool all
 tiles of that channel. The resulting interval, including manual adjustments,
 is shared by the corresponding all-pixel, pixel, ROI and separate tile views.
+When a mosaic preview uses encoded arrival indices, each channel's axis
+extends to the longest tile histogram. Shorter tile histograms have zero
+counts in the trailing bins before reflection processing. The shared
+reflection interval applies even to tiles with no counts in that interval.
 Gaussian smoothing of `log10(counts)` uses sigma `max(1, native_bins / 256)`
 bins, truncated at three smoothing sigmas. Central differences give the first
 derivative and, by applying the same difference operator again, the second.
@@ -274,16 +279,55 @@ photon accounting.
 
 ## Indexes and incomplete acquisitions
 
-Navigator mosaics retain Leica's S (stage-position) dimension independently
-of T and Z. TileScanInfo fields are matched to the raw stage positions;
-frame offsets must bound the complete tile planes, including repetitions.
-Each tile has its own intensity reference, orientation check and histogram
-cube. The viewer arranges these in a recorded rectangular grid without
-stitching or resampling. Overlap and stage coordinates remain explicit.
+The catalogue recognizes declared LMSRAW and LMSCOMPRESSED records.
+An undeclared compressed container requires a validated wrapper and row
+descriptors. Undeclared LMSRAW requires owned PulseVersion2 metadata, a
+valid line index with word-aligned boundaries inside the photon block,
+and valid frame offsets where required. Sibling companions require a
+unique owning acquisition. Raster sizes can come from the acquisition's
+RawData or a compatible image record and must agree with the row index.
+Conflicting photon records produce a diagnostic.
 
-Overview images sum only T/Z at each position. Split ICS/PTU outputs name
-each tile by row/column and retain the common `mosaic` provenance object in
-their JSON sidecars. Whole-mosaic integration into a tile-sized cube is
+For LMSCOMPRESSED, preview, ICS, and PTU validate each selected photon's
+decoded X coordinate against the recorded width before timing or reflection
+filtering. A mismatch fails the affected preview or output and reports the
+acquisition, detector route, plane or tile when applicable, encoded row,
+coordinate, and width. Other batch outputs continue.
+
+Timing is resolved from the selected detector, sequence and owning
+acquisition. A malformed or conflicting value in an applicable scope
+stays unavailable. When a physical timing grid is unavailable, previews
+can show the encoded arrival indices in either format. PulseVersion2 has
+eight arrival bits. Compressed previews retain the observed indices
+within the supported 32768-bin range. LMSRAW All Photons still requires
+the arrival clock and detector dead time. Calibrated ICS and PTU exports
+require a valid clock and laser rate.
+
+Navigator mosaics retain Leica's S (stage-position) dimension independently
+of T and Z. TileScanInfo belongs to the original acquisition image. Its
+fields are matched one-to-one to the raw stage positions. Frame offsets
+must bound the complete tile planes, including repetitions.
+Each tile has its own intensity reference, orientation check and histogram
+cube. The viewer leaves unoccupied cells empty and displays separate tiles
+without stitching or resampling.
+Overlap and stage coordinates remain explicit.
+
+Some TileScanInfo attachments enumerate positions along one field axis.
+When the stage X/Y coordinates support a regular two-dimensional grid
+with at least one repeated level on each axis, the viewer derives cells
+from that grid.
+The fit preserves whole missing grid lines and allows deviations up to
+half a calibrated pixel where calibration is available. Recorded field
+indices, stage XYZ and photon row ownership remain in the metadata. If
+the stage positions span two dimensions without a verified grid, the
+viewer presents a position list and split exports identify the position
+by index.
+
+Overview images sum only the indexed T/Z rows for each stage position,
+including when a position's planes are interleaved with other positions.
+Split ICS/PTU outputs use
+row/column names for placed tiles and retain the common `mosaic` provenance
+object in their JSON sidecars. Whole-mosaic integration into a tile-sized cube is
 rejected. Missing, ambiguous or inconsistent geometry/indexes are reported
 as failures, with no inferred square layout. See
 [the Navigator investigation](history/NAVIGATOR_MOSAICS_2026-10-16.md).
@@ -296,10 +340,23 @@ indexed rows and line repetitions, including a final partial repeated line.
 Missing frames/rows are never synthesized as photons. ICS keeps nominal image
 dimensions, with counts from the indexed rows only.
 
-Preflight now accepts validated `confirmed (line order inferred)` indexes, and
+For a compressed single-plane, single-detector acquisition with an
+explicit brightest-pixel stopping condition, the saved frame repetitions
+can differ from the recorded passes. Recovery requires a valid compressed row
+index, marked frame repetitions with a unique raster, and exact
+per-pixel agreement with the acquisition's linked intensity image across
+all encoded event classes. The brightest pixel must reach the recorded
+threshold on the final complete pass. Verification uses the encoded
+coordinates and the recorded orientation. Preview and exports use the
+verified pass count. Their shared acquisition metadata also records the
+saved repetition setting, threshold, and brightest pixel counts before
+and after the final pass.
+
+Preflight accepts validated `confirmed (line order inferred)` indexes, and
 partial PTU output records `indexedEncodedRows`, `nominalEncodedRows`, and
-`indexedFrameCount`. This corrects two reliability gaps encountered while
-restoring the accepted partial-index support. The unresolved Autofluorescence
+`indexedFrameCount`. If the native compressed decoder is unavailable,
+the Python preflight validates descriptors and compression headers.
+The unresolved Autofluorescence
 Series006 table cannot be reconciled with its dimensions; preview and both
 export preflights continue to report Failed with a reason.
 
@@ -307,9 +364,12 @@ export preflights continue to report Failed with a reason.
 
 Spatial dimension calibration follows Leica's centre-to-centre convention:
 `Length / (NumberOfElements - 1)`, with explicit source-unit conversion.
-An axis with one sample, missing/unsupported units, or a missing, non-positive
-or non-finite spacing has no physical calibration. Explicit LMSRAW voxel sizes
-retain their recorded increment. ICS writes an uncalibrated X/Y axis as scale
+An image axis with one sample or missing or unsupported units cannot
+establish a spacing from the image dimensions. Explicit voxel sizes
+retain their recorded increment in both formats. Conflicting calibrated
+values in acquisition records are retained as evidence and the affected
+axis uses sample units. Explicit sequence- or detector-level voxel sizes
+apply to their recorded scope. ICS writes an uncalibrated X/Y axis as scale
 `1` with unit `pixel`, in both parameter and history fields. Mixed calibrated
 and uncalibrated axes are supported independently. No metric value or NaN is
 fabricated. The metric JSON value is `null`, with status `unavailable`.
@@ -393,10 +453,18 @@ physical Z position.
 The vectorized writer emits Generic T3 records, native decoded Leica arrival
 values, detector routes, frame/line markers and monotonic raster macrotime.
 Stable pixel/arrival/channel ordering preserves accepted record payloads.
+PTU keeps the encoded raster. The JSON `spatialAlignment` object records
+the display transform from Leica's orientation flags or from the same
+linked-intensity inference used for preview, when available. Named
+photon selections are translated per acquisition in mixed-format batches.
 Overflow records are chunked within the record format's count limit and parsed
 independently in regression tests. LAS X companion PTUs are independently parsed
 as PicoHarp 300 or Generic T3 as appropriate; total photons and every microtime
 bin agree for PL109, X03 and Sample2 in all three selections.
+The Kelvin LMSCOMPRESSED acquisition is checked against four LAS X PTUs.
+Raw and All Photons have identical record payloads and select `0xA8`, `0xA0`,
+and `0xB0`. First Photons and Standard match their respective LIFTOFF
+selections in every encoded arrival bin.
 
 PTU macrotime has explicit **Synthetic** or **Reconstructed** quality in the
 header, export table and sidecar. Automatic mode reconstructs a nominal raster
