@@ -313,6 +313,12 @@ def align_cube_to_linked_intensity(
     projection = cube.intensity
     if projection.shape != reference.shape:
         return cube
+    if projection.dtype == reference.dtype and np.array_equal(
+        projection, reference
+    ):
+        cube.spatial_alignment_absolute_error = 0
+        cube.spatial_alignment_correlation = 1.0
+        return cube
     if _severe_spatial_mismatch(projection, reference):
         if recorded is None:
             projection = _infer_spatial_orientation(

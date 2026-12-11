@@ -240,3 +240,20 @@ def test_histogram_uses_equal_intensity_bins():
     np.testing.assert_array_equal(counts, expected)
     np.testing.assert_allclose(np.diff(centres), np.diff(centres)[0])
     assert counts.sum() == values.size
+
+
+def test_incremental_intensity_distribution_matches_pooled_values():
+    """Pool pixel frequencies, including zeros and rare extremes."""
+    tiles = [
+        np.array([0, 0, 1, 1, 2], dtype=np.uint64),
+        np.array([0, 3, 3, 9, 10], dtype=np.uint64),
+        np.array([0, 2, 9, 10, 10**12], dtype=np.uint64),
+    ]
+    running = IntensityDistribution(tiles[:1])
+    for number, tile in enumerate(tiles[1:], start=2):
+        running.include(tile)
+        pooled = IntensityDistribution(tiles[:number])
+        np.testing.assert_array_equal(running.values, pooled.values)
+        np.testing.assert_array_equal(running.counts, pooled.counts)
+        assert running.limits() == pooled.limits()
+    assert running.display_lookup(running.limits()) is None

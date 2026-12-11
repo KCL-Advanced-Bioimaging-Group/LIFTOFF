@@ -5,9 +5,8 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
-from leica_xml import parse_xml
-
 from .catalog_detectors import positive_number
+from .catalog_structure import parse_element
 from .timing import AcquisitionTiming, TimingValue
 
 
@@ -26,20 +25,22 @@ def read_timing(
     )
 
 
-def _data_scope(xml: str) -> ET.Element:
-    try:
-        data = parse_xml(xml).find("Data")
-    except ET.ParseError:
-        data = None
+def _data_scope(element: ET.Element) -> ET.Element:
+    data = element.find("Data")
     return data if data is not None else ET.Element("Data")
 
 
-def local_timing(context: str, acquisition: str | None) -> AcquisitionTiming:
+def local_timing(
+    element: ET.Element, context: str, acquisition: str | None
+) -> AcquisitionTiming:
     """Read legacy timing from the owning elements' direct Data."""
     return _timing(
         (
-            (_data_scope(context + "</Element>"), "FLIM/Data"),
-            (_data_scope(acquisition or ""), "Acquisition/Data"),
+            (_data_scope(element), "FLIM/Data"),
+            (
+                _data_scope(parse_element(acquisition or "")),
+                "Acquisition/Data",
+            ),
         ),
         context,
         AcquisitionTiming(),

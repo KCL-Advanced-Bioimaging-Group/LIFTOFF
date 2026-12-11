@@ -684,7 +684,12 @@ def _unique_join_2(values):
     return " / ".join(dict.fromkeys(str(value) for value in values))
 
 
-def _compose_channel_images_2(panels):
+def _compose_channel_images_2(panels, mosaic_slots=None):
+    if mosaic_slots:
+        tiles = {panel["dataset"].key: panel for panel in panels}
+        return compose_mosaic_images(
+            [tiles.get(key, slot) for key, slot in mosaic_slots.items()]
+        )
     if panels and panels[0]["dataset"].mosaic is not None:
         return compose_mosaic_images(panels)
     image_panels = [

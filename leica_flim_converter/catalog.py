@@ -36,7 +36,11 @@ def _enrich_dataset(dataset: DatasetInfo, xml: str) -> DatasetInfo:
     """Attach emission bands and only independently verified partial
     line indexes.
     """
-    context = acquisition_context(xml, dataset)
+    context = acquisition_context(
+        dataset.source_acquisition_xml or "", dataset
+    )
+    if not context:
+        context = acquisition_context(xml, dataset)
     if dataset.source_acquisition_xml is None:
         dataset = replace(
             dataset,

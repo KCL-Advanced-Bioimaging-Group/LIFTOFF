@@ -69,13 +69,19 @@ def element_fragment(xml: str, start: int) -> str | None:
     return None
 
 
-def companion_reference(context: str, role: str) -> str | None:
+def parse_element(xml: str) -> ET.Element:
+    """Parse a Leica Element fragment, or return an empty element."""
+    try:
+        return parse_xml(xml)
+    except ET.ParseError:
+        return ET.Element("Element")
+
+
+def companion_reference(
+    element: ET.Element, context: str, role: str
+) -> str | None:
     """Use a role-specific memory ID when the source declares one."""
     raw = raw_sequence_root(context)
-    try:
-        element = parse_xml(context + "</Element>")
-    except ET.ParseError:
-        element = ET.Element("Element")
     matches = element.findall(f"Data/{role}")
     if raw is not None:
         matches.extend(raw.findall(role))

@@ -232,7 +232,7 @@ class WorkspaceState(QMainWindow):
         """Implemented by the owning workspace component."""
         raise NotImplementedError()
 
-    def _render_all_channels_2(self, panels) -> object:
+    def _render_all_channels_2(self, panels, composite=None) -> object:
         """Implemented by the owning workspace component."""
         raise NotImplementedError()
 

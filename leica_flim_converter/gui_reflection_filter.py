@@ -292,7 +292,9 @@ class ReflectionPhotonFilter(QWidget):
                     panel["intensity"] = intensity
                     panel["image"] = image_from_counts(intensity)
                 displayed.append(panel)
-            owner.image.image = _compose_channel_images_2(displayed)
+            owner.image.image = _compose_channel_images_2(
+                displayed, owner.image.mosaic_slots
+            )
             owner.image.contrast.set_intensities(
                 [
                     panel["intensity"]

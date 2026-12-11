@@ -5,12 +5,16 @@ fallback.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable
+import mmap
+import os
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import numpy as np
 
 from .calibrated_histogram import decode_calibrated
+from .dataset import DatasetInfo
 from .decay import native_period_bins
 from .event_flags import (
     PRIMARY_EVENT_FLAGS,
@@ -175,8 +179,39 @@ def _native_row_model(dataset) -> int:
     return int(dataset.repetition_storage_model == "explicit-line-repeat-rows")
 
 
+def _block_pointer(data: mmap.mmap | bytes, offset: int):
+    # The native input context keeps the backing buffer alive.
+    address = np.frombuffer(data, dtype=np.uint8).ctypes.data + offset
+    return ctypes.cast(address, ctypes.POINTER(ctypes.c_uint8))
+
+
+@contextmanager
+def _native_input(dataset: DatasetInfo) -> Generator[tuple]:
+    """Map the compressed block, falling back to a buffered read."""
+    start, end = dataset.block_start, dataset.block_end
+    with dataset.source.open("rb") as handle:
+        if 0 <= start < end <= os.fstat(handle.fileno()).st_size:
+            offset = start % mmap.ALLOCATIONGRANULARITY
+            try:
+                mapped = mmap.mmap(
+                    handle.fileno(),
+                    end - start + offset,
+                    access=mmap.ACCESS_READ,
+                    offset=start - offset,
+                )
+            except OSError, ValueError, OverflowError:
+                mapped = None
+            if mapped is not None:
+                with mapped:
+                    yield _block_pointer(mapped, offset), end - start
+                return
+        handle.seek(start)
+        block = handle.read(end - start)
+    yield _block_pointer(block, 0), len(block)
+
+
 class NativePreparedDecoder:
-    """Keep one compressed buffer and native row table alive across
+    """Keep one compressed input and native row table alive across
     plane decodes.
     """
 
@@ -190,41 +225,37 @@ class NativePreparedDecoder:
             )
         self.dataset = dataset
         self.library = _load_library()
-        with dataset.source.open("rb") as handle:
-            handle.seek(dataset.block_start)
-            self.block = handle.read(dataset.block_end - dataset.block_start)
-        self.block_array = np.frombuffer(self.block, dtype=np.uint8)
         self.context = ctypes.c_void_p()
         rows = ctypes.c_uint32()
         error = ctypes.create_string_buffer(2048)
-        status = self.library.leica_prepare_block(
-            self.block_array.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-            self.block_array.nbytes,
-            ctypes.byref(self.context),
-            ctypes.byref(rows),
-            error,
-            len(error),
-        )
-        if status != 0:
-            message = (
-                error.value.decode("utf-8", errors="replace")
-                or f"native status {status}"
+        with ExitStack() as resources:
+            block, size = resources.enter_context(_native_input(dataset))
+            status = self.library.leica_prepare_block(
+                block,
+                size,
+                ctypes.byref(self.context),
+                ctypes.byref(rows),
+                error,
+                len(error),
             )
-            raise RuntimeError(f"Native Leica prepare failed: {message}")
-        if (rows.value) != dataset.decoded_rows:
-            self.close()
-            raise RuntimeError(
-                "Native prepared row mismatch: "
-                f"{rows.value}"
-                " != "
-                f"{dataset.decoded_rows}"
-            )
+            if status != 0:
+                message = (
+                    error.value.decode("utf-8", errors="replace")
+                    or f"native status {status}"
+                )
+                raise RuntimeError(f"Native Leica prepare failed: {message}")
+            resources.callback(self.library.leica_release_block, self.context)
+            if rows.value != dataset.decoded_rows:
+                raise RuntimeError(
+                    "Native prepared row mismatch: "
+                    f"{rows.value} != {dataset.decoded_rows}"
+                )
+            self._resources = resources.pop_all()
 
     def close(self) -> None:
         """Release owned native handles and mapped source resources."""
-        if getattr(self, "context", None) and self.context.value:
-            self.library.leica_release_block(self.context)
-            self.context = ctypes.c_void_p()
+        self._resources.close()
+        self.context = ctypes.c_void_p()
 
     def __enter__(self):
         return self
@@ -419,10 +450,6 @@ def _decode_native(
     row_model = _native_row_model(dataset)
     recommended = int(library.leica_recommended_threads())
     thread_count = max(1, (threads or recommended))
-    with dataset.source.open("rb") as handle:
-        handle.seek(dataset.block_start)
-        block = handle.read(dataset.block_end - dataset.block_start)
-    block_array = np.frombuffer(block, dtype=np.uint8)
     counts = np.zeros((bins, dataset.height, dataset.width), dtype=np.uint32)
     cancel_flag = ctypes.c_uint32(0)
 
@@ -445,31 +472,36 @@ def _decode_native(
     result = NativeDecodeResult()
     error = ctypes.create_string_buffer(2048)
     lookup = grid.lookup() if grid is not None else None
-    status = library.leica_decode_histogram(
-        block_array.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-        block_array.nbytes,
-        dataset.width,
-        dataset.height,
-        bins,
-        native_period_bins(dataset.clock_period_s, dataset.laser_frequency_hz),
-        lookup.ctypes.data if lookup is not None else None,
-        lookup.size if lookup is not None else 0,
-        dataset.line_repetitions,
-        row_model,
-        compressed_route_mask(
-            normalize_selection(event_flag_mask, dataset.storage_format),
-            dataset.detector_route,
-        ),
-        thread_count,
-        counts.ctypes.data,
-        counts.nbytes,
-        callback,
-        None,
-        ctypes.byref(cancel_flag),
-        ctypes.byref(result),
-        error,
-        len(error),
+    period = native_period_bins(
+        dataset.clock_period_s, dataset.laser_frequency_hz
     )
+    mask = compressed_route_mask(
+        normalize_selection(event_flag_mask, dataset.storage_format),
+        dataset.detector_route,
+    )
+    with _native_input(dataset) as (block, size):
+        status = library.leica_decode_histogram(
+            block,
+            size,
+            dataset.width,
+            dataset.height,
+            bins,
+            period,
+            lookup.ctypes.data if lookup is not None else None,
+            lookup.size if lookup is not None else 0,
+            dataset.line_repetitions,
+            row_model,
+            mask,
+            thread_count,
+            counts.ctypes.data,
+            counts.nbytes,
+            callback,
+            None,
+            ctypes.byref(cancel_flag),
+            ctypes.byref(result),
+            error,
+            len(error),
+        )
     if status == 1:
         raise DecodeCancelled("Native histogram decode cancelled")
     if status == _INVALID_PHOTON_COORDINATE:

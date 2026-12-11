@@ -128,17 +128,11 @@ def validated_intensity_starts(
 def scope_intensity(
     dataset: DatasetInfo,
     data: mmap.mmap,
-    block: lif.MemoryBlock | None,
+    block: lif.MemoryBlock,
     context: str,
     thumbnail: Callable[[np.ndarray], Image.Image],
 ) -> DatasetInfo:
     """Follow declared C/T/Z/S strides for scoped references."""
-    if (
-        (dataset.sequence_count <= 1 and dataset.stage_count <= 1)
-        or block is None
-        or dataset.intensity_start is None
-    ):
-        return dataset
     try:
         starts = validated_intensity_starts(dataset, block, context)
         planes = []

@@ -3,6 +3,12 @@
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 
+from .gui_models import MosaicSlot
+
+MOSAIC_TEXT_COLOR = "#f2f6f8"
+TILE_CANCELLED = "Decoding cancelled"
+TILE_ERROR = "Decoding error"
+
 
 def _tile_title(dataset, multiple):
     title = dataset.mosaic.tile_title(dataset.tile_index)
@@ -14,9 +20,9 @@ def _tile_title(dataset, multiple):
     return title
 
 
-def _label_font(lines, length):
+def _label_font(lines, length, size=None):
     font = QFont("Arial")
-    size = max(1, min(64, length // 12))
+    size = max(1, min(64, length // 12 if size is None else size))
     while True:
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
@@ -73,7 +79,7 @@ def compose_mosaic_images(panels) -> QImage:
     image.fill(QColor("#080b0d"))
     painter = QPainter(image)
     painter.setFont(top_font)
-    painter.setPen(QColor("#f2f6f8"))
+    painter.setPen(QColor(MOSAIC_TEXT_COLOR))
     for panel, title in zip(panels, titles, strict=True):
         dataset = panel["dataset"]
         tile = layout.tiles[dataset.tile_index]
@@ -97,11 +103,45 @@ def compose_mosaic_images(panels) -> QImage:
                 layout.tile_title(dataset.tile_index),
             )
             painter.restore()
-        painter.drawImage(x, y + header, panel["image"])
+        if panel["image"] is not None:
+            painter.drawImage(x, y + header, panel["image"])
         # The image starts below the matrix-wide top heading.
         panel.update(composite_x=x, composite_y=y, header_height=header)
     painter.end()
     return image
+
+
+def draw_mosaic_statuses(
+    painter: QPainter,
+    slots: dict[str, MosaicSlot],
+    target: QRectF,
+    source: QRectF,
+) -> None:
+    """Centre status text in each visible unfinished tile."""
+    if not source.isValid():
+        return
+    scale = target.width() / source.width()
+    painter.setPen(QColor(MOSAIC_TEXT_COLOR))
+    for slot in slots.values():
+        if not (status := slot.get("status")):
+            continue
+        dataset = slot["dataset"]
+        x = slot["composite_x"] - source.left()
+        y = slot["composite_y"] + slot["header_height"] - source.top()
+        rect = QRectF(
+            target.left() + x * scale,
+            target.top() + y * scale,
+            dataset.width * scale,
+            dataset.height * scale,
+        )
+        if rect.intersects(target):
+            lines = status.split(" ", 1)
+            painter.setFont(
+                _label_font(lines, int(rect.width()), int(rect.height() / 4))
+            )
+            painter.drawText(
+                rect, Qt.AlignmentFlag.AlignCenter, "\n".join(lines)
+            )
 
 
 def mosaic_roi_fractions(panels, roi, target):

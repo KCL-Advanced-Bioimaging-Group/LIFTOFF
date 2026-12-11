@@ -363,10 +363,19 @@ class WorkspaceChannels(WorkspaceState):
         self.plane_combo.blockSignals(False)
         self.plane_controls.setVisible(dataset.preview_plane_count > 1)
 
-    def _render_all_channels_2(self, panels):
+    def _render_all_channels_2(self, panels, composite=None):
+        slots = self.image.mosaic_slots
         pairs = list(
-            dict.fromkeys(panel["dataset"].pair_key for panel in panels)
+            dict.fromkeys(
+                panel["dataset"].pair_key
+                for panel in (slots.values() if slots else panels)
+            )
         )
+        incomplete_pairs = {
+            slot["dataset"].pair_key
+            for slot in slots.values()
+            if slot.get("status")
+        }
         if panels and panels[0]["dataset"].mosaic is not None:
             panels.sort(
                 key=lambda panel: (
@@ -388,11 +397,12 @@ class WorkspaceChannels(WorkspaceState):
                     mosaic_arrival_bins.get(dataset.pair_key, 0),
                     len(panel["values"]),
                 )
-        composite = _compose_channel_images_2(panels)
+        if composite is None:
+            composite = _compose_channel_images_2(panels, slots)
         if composite is not None:
             self.image.image = composite
             self.image.contrast.set_intensities(
-                [panel["cube"].intensity for panel in panels], panels
+                [panel["intensity"] for panel in panels], panels
             )
             if panels[0]["dataset"].mosaic is not None:
                 self.image.shape = (composite.height(), composite.width())
@@ -454,7 +464,11 @@ class WorkspaceChannels(WorkspaceState):
                         dataset.pair_key
                     ),
                     "mosaic_tile_index": dataset.tile_index,
-                    "mosaic_pair_title": "Mosaic\n"
+                    "mosaic_pair_title": (
+                        "Mosaic (decoded tiles)\n"
+                        if dataset.pair_key in incomplete_pairs
+                        else "Mosaic\n"
+                    )
                     + _channel_description_2(dataset),
                     "x_axis_label": (
                         "Time bins | "
@@ -514,8 +528,8 @@ class WorkspaceChannels(WorkspaceState):
                 + (
                     f"Ex. {dataset.excitation_label} / "
                     f"Em. {dataset.emission_filter_band}"
-                    if len(totals) == 1
-                    else f"{len(totals)} excitation/emission pairs"
+                    if len(pairs) == 1
+                    else f"{len(pairs)} excitation/emission pairs"
                 )
             )
             self.fields["Rows"].setText(

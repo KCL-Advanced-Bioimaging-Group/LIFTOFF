@@ -4,6 +4,7 @@
 # pylint: disable=protected-access
 
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 import pytest
@@ -12,14 +13,21 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
+from leica_flim_converter import gui_workspace_preview
 from leica_flim_converter.catalog import scan_lif
 from leica_flim_converter.dataset import DatasetInfo
 from leica_flim_converter.gui import MainWindow
 from leica_flim_converter.gui_ics_dialog import IcsExportDialog
 from leica_flim_converter.gui_intensity_levels import render_intensity
 from leica_flim_converter.gui_models import required_table_item
+from leica_flim_converter.gui_mosaic import TILE_CANCELLED, TILE_ERROR
+from leica_flim_converter.gui_workers import DecodeWorker
 from leica_flim_converter.linked_intensity import read_intensity_plane
 from tests.mosaic_fixture import mosaic_lif
+from tests.multichannel_mosaic_fixture import (
+    MosaicSpec,
+    multichannel_mosaic_lif,
+)
 from tests.test_mosaic import _SPARSE_CELLS, _edit_header
 from tests.test_reference_science import example_path
 
@@ -89,6 +97,245 @@ def _check_graph_toggle(window: MainWindow) -> None:
     assert len(plot._last_histogram_layout["panels"]) == 1
     assert plot.logarithmic_scale
     plot.log_scale_button.setChecked(False)
+
+
+@pytest.mark.parametrize(
+    ("multiple_pairs", "outcome"),
+    [
+        (False, "ready"),
+        (True, "ready"),
+        (False, "cancel"),
+        (True, "cancel"),
+        (False, "fail"),
+        (True, "fail"),
+        (False, "fail_then_cancel"),
+    ],
+)
+def test_mosaic_displays_tiles_before_completion(
+    tmp_path, qtbot, monkeypatch, multiple_pairs, outcome
+):
+    """Inspect the grid while real workers wait on later tiles."""
+    source = tmp_path / "progressive.lif"
+    if multiple_pairs:
+        multichannel_mosaic_lif(source, MosaicSpec())
+        name = "Synthetic multichannel mosaic"
+    else:
+        mosaic_lif(source, cells=_SPARSE_CELLS)
+        name = "Mosaic"
+    window = _open_mosaic(source, name, qtbot, monkeypatch)
+    started, release = (Event(), Event()), (Event(), Event())
+    first_pair = window.datasets[0].pair_key
+
+    class PausedDecode(DecodeWorker):
+        """Pause the second and third tiles during inspection."""
+
+        def run(self) -> None:
+            if self.dataset.tile_index in (1, 2):
+                index = self.dataset.tile_index - 1
+                started[index].set()
+                failed = (
+                    index == 0
+                    and self.dataset.pair_key == first_pair
+                    and outcome in ("fail", "fail_then_cancel")
+                )
+                if not release[index].wait(15) or failed:
+                    self._complete(None, "Unreadable tile")
+                    return
+            super().run()
+
+    monkeypatch.setattr(gui_workspace_preview, "DecodeWorker", PausedDecode)
+    if multiple_pairs:
+        window.pair_selector.set_selection(d.key for d in window.datasets)
+    else:
+        window.event_flags.raw_first.click()
+    try:
+        sequence = window._multichannel_sequence
+        image = window.image.image
+        assert sequence is not None and image is not None
+        slots = list(window.image.mosaic_slots.values())
+        cells = [
+            (slot["composite_x"], slot["composite_y"], slot["header_height"])
+            for slot in slots
+        ]
+        assert len(cells) == (16 if multiple_pairs else 3)
+        background = QColor("#080b0d")
+        qtbot.waitUntil(started[0].is_set)
+        assert window.decode_worker is not None
+        assert window.image.image is image
+        assert "1 of" in window.image_title.text()
+        assert not window.image.isEnabled()
+        assert window.histogram.multichannel_panels is None
+        _assert_loaded_cells(image, cells, 1, background)
+        if outcome == "cancel":
+            window.cancel_button.click()
+        release[0].set()
+        if outcome == "ready":
+            qtbot.waitUntil(started[1].is_set)
+            assert window.image.image is image
+            _assert_loaded_cells(image, cells, 2, background)
+            _assert_shared_contrast(image, sequence["panels"])
+        elif outcome.startswith("fail"):
+            qtbot.waitUntil(started[1].is_set)
+            assert slots[1]["status"] == TILE_ERROR
+            assert "status" not in slots[2]
+            assert window.decode_worker is not None
+            if outcome == "fail_then_cancel":
+                window.cancel_button.click()
+    finally:
+        for gate in release:
+            gate.set()
+    qtbot.waitUntil(lambda: window.decode_worker is None, timeout=30000)
+    assert window.image.isEnabled()
+    assert window._multichannel_sequence is None
+    assert window.image.image is not None
+    assert window.image.image.size() == image.size()
+    assert window.histogram.multichannel_panels is not None
+    expected = {
+        "ready": [None] * len(cells),
+        "cancel": [None] + [TILE_CANCELLED] * (len(cells) - 1),
+        "fail": [None, TILE_ERROR] + [None] * (len(cells) - 2),
+        "fail_then_cancel": [None, TILE_ERROR, TILE_CANCELLED],
+    }[outcome]
+    assert [slot.get("status") for slot in slots] == expected
+    assert len(window.histogram.multichannel_panels) == expected.count(None)
+    _assert_shared_contrast(window.image.image, sequence["panels"])
+    if outcome != "ready":
+        _assert_partial_tile_inspection(window, cells)
+        assert window.status_label.text().startswith(
+            "Decoding cancelled"
+            if outcome in ("cancel", "fail_then_cancel")
+            else f"{len(cells) - 1} of {len(cells)} tile views ready"
+        )
+    if outcome.startswith("fail"):
+        assert "Unreadable tile" in window.status_label.toolTip()
+
+
+def _assert_partial_tile_inspection(window, cells):
+    """Check hover, ROI and contrast after a partial load."""
+    panels = window._multichannel_channel_panels
+    assert panels
+    first = panels[0]
+    contrast = window.image.contrast
+    x, y = first["composite_x"], first["composite_y"] + first["header_height"]
+    plot = window.histogram
+    assert window.show_channel_pixel(x, y)
+    np.testing.assert_array_equal(
+        plot.multichannel_panels[0]["series"][0][1], first["cube"].pixel(0, 0)
+    )
+    missing_x, missing_y, header = cells[1]
+    assert window.show_channel_pixel(missing_x, missing_y + header)
+    assert plot.multichannel_scope == "All Pixels"
+    roi = (
+        x,
+        y,
+        x + first["dataset"].width,
+        y + first["dataset"].height,
+    )
+    window.image.rois = [roi]
+    window.image.activated_rois = {0}
+    window._refresh_roi_histogram()
+    np.testing.assert_array_equal(
+        plot.multichannel_panels[0]["series"][0][1], first["values"]
+    )
+    window.clear_roi()
+    contrast.white_level = 50.0
+    before = window.image.image.size()
+    contrast.render_image()
+    assert window.image.image.size() == before
+    _assert_partial_reflection(window, first, before)
+    with_labels = window.image.grab().toImage()
+    slots = window.image.mosaic_slots
+    try:
+        window.image.mosaic_slots = {}
+        assert window.image.grab().toImage() != with_labels
+    finally:
+        window.image.mosaic_slots = slots
+
+
+def _assert_partial_reflection(window, first, size):
+    """Apply and remove a reflection filter with missing tiles."""
+    plot = window.histogram
+    markers = plot.reflection
+    cube = first["cube"]
+    key = markers.graph_key(plot.multichannel_panels[0], cube.counts.shape[0])
+    markers.regions[key] = (2.0, 5.0)
+    markers.regions_changed.emit()
+    markers.changed.emit()
+    checkbox = window.reflection_filter.checkbox
+    assert checkbox.isEnabled()
+    checkbox.click()
+    assert np.isnan(first["cube"].counts[2:6]).all()
+    assert window.image.image.size() == size
+    checkbox.click()
+    assert first["cube"] is cube
+    assert window.image.image.size() == size
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_mosaic_with_no_decoded_tiles(tmp_path, qtbot, monkeypatch, cancelled):
+    """Retain a labelled grid even if no tile can be inspected."""
+    source = mosaic_lif(tmp_path / "empty-preview.lif", cells=_SPARSE_CELLS)
+    window = _open_mosaic(source, "Mosaic", qtbot, monkeypatch)
+    worker_class = gui_workspace_preview.DecodeWorker
+
+    class UnavailableTile(DecodeWorker):
+        """Use the worker callback for cancellation and errors."""
+
+        def run(self) -> None:
+            if cancelled:
+                self.cancel_event.wait(15)
+            self._complete(None, "Unreadable tile")
+
+    monkeypatch.setattr(gui_workspace_preview, "DecodeWorker", UnavailableTile)
+    window.event_flags.raw_first.click()
+    if cancelled:
+        window.cancel_button.click()
+    qtbot.waitUntil(lambda: window.decode_worker is None)
+    assert window.image.image is not None
+    assert window.histogram.multichannel_panels is None
+    assert window.histogram.summary == "No decoded tiles to inspect"
+    status = TILE_CANCELLED if cancelled else TILE_ERROR
+    assert all(
+        slot["status"] == status for slot in window.image.mosaic_slots.values()
+    )
+    assert len(window.status_label.toolTip().splitlines()) == (
+        0 if cancelled else len(_SPARSE_CELLS)
+    )
+    monkeypatch.setattr(gui_workspace_preview, "DecodeWorker", worker_class)
+    window.event_flags.raw_all.click()
+    qtbot.waitUntil(lambda: window.decode_worker is None)
+    assert len(window._multichannel_channel_panels or ()) == len(_SPARSE_CELLS)
+    assert all(
+        "status" not in slot for slot in window.image.mosaic_slots.values()
+    )
+
+
+def _assert_loaded_cells(image, cells, count, background):
+    for index, (x, y, header) in enumerate(cells):
+        assert (image.pixelColor(x, y + header) != background) == (
+            index < count
+        )
+
+
+def _assert_shared_contrast(image, panels):
+    """Compare painted tiles with a pooled-pixel percentile oracle."""
+    by_pair = {}
+    for panel in panels:
+        by_pair.setdefault(panel["dataset"].pair_key, []).append(panel)
+    for tiles in by_pair.values():
+        population = np.concatenate(
+            [tile["intensity"].ravel() for tile in tiles]
+        )
+        low, high = map(float, np.percentile(population, (0, 99.8)))
+        for tile in tiles:
+            expected = render_intensity(tile["intensity"], low, high)
+            actual = image.copy(
+                tile["composite_x"],
+                tile["composite_y"] + tile["header_height"],
+                expected.width(),
+                expected.height(),
+            )
+            assert actual == expected.convertToFormat(actual.format())
 
 
 @pytest.mark.parametrize(

@@ -32,6 +32,7 @@ from .catalog_structure import (
     ElementScope,
     companion_reference,
     element_fragment,
+    parse_element,
 )
 from .catalog_timing import local_timing
 from .compressed_index import compressed_index_error, has_compressed_signature
@@ -112,10 +113,10 @@ def _resolve_repetition_model(
 
 
 def _preview(image: np.ndarray, size: int = 180) -> Image.Image:
-    values = image.astype(np.float64)
+    values = image.astype(np.float64, copy=False)
     nonzero = values[values > 0]
     if nonzero.size:
-        low, high = np.percentile(nonzero, (1, 99.8))
+        low, high = np.percentile(nonzero, (1, 99.8), overwrite_input=True)
     else:
         low, high = (0.0, 1.0)
     scaled = np.clip(
@@ -205,6 +206,7 @@ class _BlockTiming:
     """
 
     element_context: str
+    element: ET.Element
     storage_format: str
     path_names: tuple[str, ...]
     acquisition: str
@@ -259,8 +261,10 @@ def _block_timing(
     acquisition = (
         element_fragment(index.xml, owners[-1][1]) if owners else None
     )
+    element = parse_element(context + "</Element>")
     return _BlockTiming(
         context,
+        element,
         index.formats[block.memory_id],
         scope.path,
         owners[-1][0] if owners else index.source.stem,
@@ -268,12 +272,16 @@ def _block_timing(
         _last_text("<TimeIndex>([^<]+)</TimeIndex>", context),
         _last_text("<ZIndex>([^<]+)</ZIndex>", context),
         acquisition,
-        local_timing(context, acquisition),
+        local_timing(element, context, acquisition),
     )
 
 
 def _companion(
-    index: _CatalogueIndex, block: lif.MemoryBlock, role: str
+    index: _CatalogueIndex,
+    block: lif.MemoryBlock,
+    role: str,
+    element: ET.Element,
+    context: str,
 ) -> lif.MemoryBlock | None:
     groups = {
         "Intensity": index.intensities,
@@ -285,7 +293,7 @@ def _companion(
         (item, index.scopes[item.memory_id].ancestry[:-1])
         for item in groups[role]
     ]
-    if reference := companion_reference(index.context(block), role):
+    if reference := companion_reference(element, context, role):
         for item, parent in siblings:
             if item.memory_id == reference and parent in (owner, owner[:-1]):
                 return item
@@ -332,8 +340,16 @@ def _block_layout(
     layout.line_offsets = layout.frame_offsets = None
     layout.plane_row_starts = ()
     if timing.storage_format == "lmsraw":
-        layout.line_offsets = _companion(index, block, "LineOffsets")
-        layout.frame_offsets = _companion(index, block, "FrameOffsets")
+        layout.line_offsets = _companion(
+            index, block, "LineOffsets", timing.element, timing.element_context
+        )
+        layout.frame_offsets = _companion(
+            index,
+            block,
+            "FrameOffsets",
+            timing.element,
+            timing.element_context,
+        )
         try:
             layout.decoded_rows, layout.index_issue = _parse_offset_table(
                 index.data, layout.line_offsets, block.declared_size
@@ -411,6 +427,43 @@ def _block_layout(
     return layout
 
 
+def _intensity_summary(
+    dataset: DatasetInfo, data: mmap.mmap, layout: _BlockLayout
+) -> DatasetInfo:
+    """Build the linked preview from the applicable plane layout."""
+    start, end = dataset.intensity_start, dataset.intensity_end
+    if (
+        (dataset.sequence_count > 1 or dataset.stage_count > 1)
+        and layout.intensity is not None
+        and start is not None
+    ):
+        return scope_intensity(
+            dataset, data, layout.intensity, layout.intensity_context, _preview
+        )
+    if start is not None and end is not None:
+        movie = np.frombuffer(
+            data, dtype="<f4", count=(end - start) // 4, offset=start
+        ).reshape(-1, dataset.height, dataset.width)
+        if np.all(np.isfinite(movie)) and np.all(movie >= 0):
+            return replace(
+                dataset,
+                total_photons=int(np.rint(movie).astype(np.uint64).sum()),
+                thumbnail=_preview(movie.sum(axis=0, dtype=np.float64)),
+            )
+    for load in (float16_preview, float32_preview):
+        preview = load(
+            data,
+            layout.intensity,
+            layout.intensity_context,
+            dataset.width,
+            dataset.height,
+            dataset.channel_index,
+        )
+        if preview is not None:
+            return replace(dataset, thumbnail=_preview(preview))
+    return dataset
+
+
 def _channel_dataset(
     index: _CatalogueIndex,
     block: lif.MemoryBlock,
@@ -458,45 +511,6 @@ def _channel_dataset(
         and (intensity_end > layout.intensity.data_end)
     ):
         intensity_start = intensity_end = None
-    total, thumbnail = (None, None)
-    if intensity_start is not None:
-        movie = np.frombuffer(
-            index.data,
-            dtype="<f4",
-            count=dimensions.plane_count
-            * dimensions.width
-            * dimensions.height,
-            offset=intensity_start,
-        ).reshape(
-            dimensions.plane_count,
-            dimensions.height,
-            dimensions.width,
-        )
-        if np.all(np.isfinite(movie)) and np.all(movie >= 0):
-            summed = movie.sum(axis=0, dtype=np.float64)
-            total = int(np.rint(movie).astype(np.uint64).sum())
-            thumbnail = _preview(summed)
-        del movie
-    if thumbnail is None:
-        preview = float16_preview(
-            index.data,
-            layout.intensity,
-            layout.intensity_context,
-            dimensions.width,
-            dimensions.height,
-            channel_index,
-        )
-        if preview is None:
-            preview = float32_preview(
-                index.data,
-                layout.intensity,
-                layout.intensity_context,
-                dimensions.width,
-                dimensions.height,
-                channel_index,
-            )
-        if preview is not None:
-            thumbnail = _preview(preview)
     dataset = DatasetInfo(
         source=index.source,
         memory_id=block.memory_id,
@@ -511,8 +525,8 @@ def _channel_dataset(
         else None,
         intensity_start=intensity_start,
         intensity_end=intensity_end,
-        total_photons=total,
-        thumbnail=thumbnail,
+        total_photons=None,
+        thumbnail=None,
         pixel_size_x_m=dimensions.pixel_x,
         pixel_size_y_m=dimensions.pixel_y,
         spatial_sources=dimensions.spatial_sources,
@@ -611,13 +625,7 @@ def _channel_dataset(
                 repetition_storage_model="unresolved",
                 dimension_status=error,
             )
-    dataset = scope_intensity(
-        dataset,
-        index.data,
-        layout.intensity,
-        layout.intensity_context,
-        _preview,
-    )
+    dataset = _intensity_summary(dataset, index.data, layout)
     return attach_recorded_prefix(
         dataset,
         index.data,
@@ -651,7 +659,9 @@ def _undeclared_raw_error(
 ) -> str | None:
     """Verify owned indexes and word alignment for undeclared LMSRAW."""
     try:
-        lines = _companion(index, block, "LineOffsets")
+        context = index.context(block)
+        element = parse_element(context + "</Element>")
+        lines = _companion(index, block, "LineOffsets", element, context)
         rows, issue = _parse_offset_table(
             index.data, lines, block.declared_size
         )
@@ -668,7 +678,6 @@ def _undeclared_raw_error(
             return "LMSRAW final line offset conflicts with the photon block"
         if np.any(validated_line_ends(stored, block.declared_size) & 1):
             return "LMSRAW line offsets do not align to photon words"
-        context = index.context(block)
         raw = raw_sequence_root(context)
         assert raw is not None
         values = raw_dimensions(raw)
@@ -677,7 +686,7 @@ def _undeclared_raw_error(
         slots = prod(values.get(axis, 1) for axis in "TZS") * max(
             1, len(sequence_indices(context))
         )
-        frames = _companion(index, block, "FrameOffsets")
+        frames = _companion(index, block, "FrameOffsets", element, context)
         if (slots > 1 or frames is not None) and not _parse_frame_row_starts(
             index.data, frames, slots, rows
         ):
@@ -822,7 +831,9 @@ def catalogue_block(
     try:
         if timing.storage_format not in ("compressed", "lmsraw"):
             raise ValueError(timing.storage_format)
-        intensity = _companion(index, block, "Intensity")
+        intensity = _companion(
+            index, block, "Intensity", timing.element, timing.element_context
+        )
         reference = reference_dimensions(
             index.context(intensity) if intensity else "", intensity
         )
