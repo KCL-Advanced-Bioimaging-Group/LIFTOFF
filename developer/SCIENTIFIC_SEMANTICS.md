@@ -16,6 +16,11 @@ A malformed band is not replaced by an inherited band, and another sequence's
 settings cannot supply a missing band. The source scope, setting name and XML
 attribute names are retained with the values.
 
+Legacy LAS X sequential lists can omit the scanning-enable attribute. A
+complete, unique set of `Seq. N` names maps to the recorded sequence indices
+independently of XML list order. The detector still has to be active within
+the matched sequence.
+
 Excitation and emission wavelength labels use whole nanometres, rounded to
 nearest with half values up. Lists, tooltips, selectors, comparison panels,
 export selections and generated filename components share this policy.
@@ -38,6 +43,15 @@ centralizes normalization, metadata, raw-channel extraction and selection for
 both histograms and PTU output. Compressed marker masks are 7 / 3 / 1 for All /
 First / Single Photons; LMSRAW selectors use 256 / 512 / 1024. Public masks and
 callbacks remain compatible with the accepted application.
+
+Legacy SP8 LMSRAW `RisingEdge` uses the supported 16-bit detector-route
+and arrival fields. The version-1 line table accepts the observed header
+flags `(2, 0)` for this detector type. Repeated offsets require paired
+line markers and increasing raster coordinates to recover packed rows.
+Unrecorded lines contribute no photons. A short sequence frame table
+can expose an indexed plane prefix when the linked intensity corroborates
+absent trailing planes. A terminal partial pass contributes its indexed
+lines. These checks preserve source bytes and recorded calibration.
 
 For LMSRAW First/Single selection, every photon in the requested detector route
 updates predecessor state, including photons rejected by the selector. The
@@ -107,7 +121,8 @@ FLIM `RawData` pixel orientation takes precedence where the decoder mapping
 has been validated. Three false flags preserve encoded orientation. For square
 LMSRAW and LMSCOMPRESSED PulseVersion2 images, `SwapImageXY=true`,
 `InvertImageX=false` and `InvertImageY=true` map to a clockwise
-quarter-turn. The mapping applies to
+quarter-turn. This mapping is also verified for square LMSRAW RisingEdge
+images with the same flags. The mapping applies to
 the complete histogram cube, including pixels used for hover, ROI and ICS.
 Navigator grid flags specify tile placement independently.
 
@@ -465,6 +480,24 @@ The Kelvin LMSCOMPRESSED acquisition is checked against four LAS X PTUs.
 Raw and All Photons have identical record payloads and select `0xA8`, `0xA0`,
 and `0xB0`. First Photons and Standard match their respective LIFTOFF
 selections in every encoded arrival bin.
+
+For the supplied SP8 RisingEdge references, LAS X Export Raw matches
+LIFTOFF All Photons in ordered arrival bins, raster X and indexed line
+and frame boundaries. Export Standard matches Single-event Photons in
+ordered arrival bins. Its synthetic raster places a singleton at the
+next cycle start that confirms the selection. LIFTOFF uses the
+singleton's encoded pixel for preview and both exports. Switching the
+LAS X reflection filter on produced identical PTU record payloads for
+both tested Raw channels and both tested Standard channels. This
+observation is specific to the supplied LAS X version and export modes.
+
+The D5 Series010 and Series014 Raw PTUs also match all 12 decoded
+sequence/Z planes, including the eight with discrepant linked Leica
+intensity. The LIFTOFF preview cubes and PTU exports match the reference
+counts at every pixel and arrival bin. The saved intensity difference
+between Z2 and Z3 closely matches the final recorded Z2 pass in both
+sequences of both stacks. The linked intensity therefore cannot serve
+as a photon-count or Z-plane reference for these planes.
 
 PTU macrotime has explicit **Synthetic** or **Reconstructed** quality in the
 header, export table and sidecar. Automatic mode reconstructs a nominal raster

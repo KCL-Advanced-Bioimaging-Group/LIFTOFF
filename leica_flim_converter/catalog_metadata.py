@@ -44,7 +44,12 @@ from .intensity_preview import (
 )
 from .linked_intensity import scope_intensity
 from .partial_compressed import attach_recorded_prefix
-from .raw_container import raw_format_error, validated_line_ends
+from .raw_container import (
+    LMSRAW_DETECTOR_TYPES,
+    line_header_error,
+    raw_format_error,
+    validated_line_ends,
+)
 from .timing import AcquisitionTiming
 
 
@@ -128,7 +133,7 @@ def _preview(image: np.ndarray, size: int = 180) -> Image.Image:
 
 def _parse_offset_table(
     data: mmap.mmap, block: lif.MemoryBlock | None, payload_size: int
-) -> tuple[int, str | None]:
+) -> tuple[int, tuple[int, int]]:
     if block is None:
         raise ValueError("Missing linked LMSRAW LineOffsets table")
     if block.declared_size < 40:
@@ -147,12 +152,7 @@ def _parse_offset_table(
         raise ValueError(
             f"Damaged LMSRAW LineOffsets table: {count} rows do not fit"
         )
-    issue = (
-        f"Unsupported LMSRAW LineOffsets header flags {a}, {b}"
-        if a or b
-        else None
-    )
-    return count, issue
+    return count, (a, b)
 
 
 def _parse_frame_row_starts(
@@ -227,6 +227,7 @@ class _BlockLayout:
     frame_repetitions: int = 1
     line_repetitions: int = 1
     line_offsets: lif.MemoryBlock | None = None
+    line_offset_flags: tuple[int, int] = (0, 0)
     frame_offsets: lif.MemoryBlock | None = None
     plane_row_starts: tuple[int, ...] = ()
     decoded_rows: int = 0
@@ -335,8 +336,10 @@ def _block_layout(
         layout.line_offsets = _companion(index, block, "LineOffsets")
         layout.frame_offsets = _companion(index, block, "FrameOffsets")
         try:
-            layout.decoded_rows, layout.index_issue = _parse_offset_table(
-                index.data, layout.line_offsets, block.declared_size
+            layout.decoded_rows, layout.line_offset_flags = (
+                _parse_offset_table(
+                    index.data, layout.line_offsets, block.declared_size
+                )
             )
         except ValueError as error:
             layout.index_issue = str(error)
@@ -590,6 +593,8 @@ def _channel_dataset(
             dimensions.raw_order,
             index.data,
             layout.frame_offsets,
+            layout.intensity,
+            layout.intensity_context,
         )
         if timing.storage_format == "lmsraw"
         else dataset
@@ -639,7 +644,9 @@ def _layout_index_issue(
     ):
         return "Damaged or unsupported LMSRAW FrameOffsets table"
     if dataset.storage_format == "lmsraw":
-        return raw_format_error(dataset)
+        return line_header_error(
+            layout.line_offset_flags, dataset.detector_data_type
+        ) or raw_format_error(dataset)
     return None
 
 
@@ -651,12 +658,24 @@ def _undeclared_raw_error(
 ) -> str | None:
     """Verify owned indexes and word alignment for undeclared LMSRAW."""
     try:
+        context = index.context(block)
         lines = _companion(index, block, "LineOffsets")
-        rows, issue = _parse_offset_table(
+        rows, flags = _parse_offset_table(
             index.data, lines, block.declared_size
         )
-        if issue is not None:
-            raise ValueError(issue)
+        raw = raw_sequence_root(context)
+        assert raw is not None
+        detector_types = {
+            detector.findtext("DataType", "").strip()
+            for detector in raw.findall(
+                "Sequence/SequenceItem/Detectors/Detectors"
+            )
+        }
+        detector_type = (
+            next(iter(detector_types)) if len(detector_types) == 1 else None
+        )
+        if issue := line_header_error(flags, detector_type):
+            return issue
         assert lines is not None
         stored = np.frombuffer(
             index.data,
@@ -664,13 +683,7 @@ def _undeclared_raw_error(
             count=2 * rows,
             offset=lines.data_start + 40,
         ).reshape(rows, 2)
-        if stored[-1, 0] not in (0, block.declared_size):
-            return "LMSRAW final line offset conflicts with the photon block"
-        if np.any(validated_line_ends(stored, block.declared_size) & 1):
-            return "LMSRAW line offsets do not align to photon words"
-        context = index.context(block)
-        raw = raw_sequence_root(context)
-        assert raw is not None
+        validated_line_ends(stored, block.declared_size)
         values = raw_dimensions(raw)
         if not {"X", "Y"} <= values.keys():
             return "Undeclared LMSRAW raster dimensions are incomplete"
@@ -753,7 +766,7 @@ def _flim_format(
     if not declaration and raw is not None:
         detectors = raw.findall("Sequence/SequenceItem/Detectors/Detectors")
         if detectors and all(
-            detector.findtext("DataType", "").strip() == "PulseVersion2"
+            detector.findtext("DataType", "").strip() in LMSRAW_DETECTOR_TYPES
             for detector in detectors
         ):
             return _RAW_CANDIDATE

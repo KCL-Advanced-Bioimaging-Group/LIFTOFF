@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -20,6 +21,24 @@ def original_image(dataset: DatasetInfo) -> ET.Element | None:
     except ET.ParseError:
         return None
     return root.find("./Data/Image")
+
+
+def numbered_sequence_settings(
+    settings: list[ET.Element],
+) -> dict[int, ET.Element]:
+    """Read legacy LAS X 'Seq. N' identities without enable flags."""
+    indexed = {}
+    for setting in settings:
+        name = re.fullmatch(
+            r"Seq\. ([1-9][0-9]{0,8})", setting.get("UserSettingName", "")
+        )
+        if name is None or "IsEnabledForScanning" in setting.attrib:
+            return {}
+        index = int(name[1]) - 1
+        if index in indexed:
+            return {}
+        indexed[index] = setting
+    return indexed
 
 
 # field, label, display unit, conversion from source units
@@ -64,14 +83,18 @@ def _setting_scopes(image: ET.Element, dataset: DatasetInfo) -> list:
     if len(hardware) != 1:
         return []
     attachment = hardware[0]
+    settings = attachment.findall(
+        "LDM_Block_Sequential/LDM_Block_Sequential_List/"
+        "ATLConfocalSettingDefinition"
+    )
     enabled = [
-        node
-        for node in attachment.findall(
-            "LDM_Block_Sequential/LDM_Block_Sequential_List/"
-            "ATLConfocalSettingDefinition"
-        )
-        if node.get("IsEnabledForScanning") == "1"
+        node for node in settings if node.get("IsEnabledForScanning") == "1"
     ]
+    if not enabled and dataset.sequence_name is not None:
+        numbered = numbered_sequence_settings(settings)
+        setting = numbered.get(dataset.sequence_index)
+        if setting is not None and len(numbered) == dataset.sequence_count:
+            enabled = [setting]
     selected = [
         node
         for node in enabled

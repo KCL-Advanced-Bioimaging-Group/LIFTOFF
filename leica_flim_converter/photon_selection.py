@@ -216,6 +216,12 @@ def dataset_selection_metadata(dataset, mask):
     """Compute dataset selection metadata."""
     mode = normalize_selection(mask, dataset.storage_format)
     result = selection_metadata(mode)
+    if mode in RAW_MODES and dataset.detector_data_type == "RisingEdge":
+        result["sourceGrammar"] = "LMSRAW RisingEdge detector-route records"
+        if mode == RAW_SINGLE_EVENT:
+            result["qualification"] = (
+                "completed excitation cycles containing exactly one event"
+            )
     if mode == RAW_ALL_PHOTONS:
         result.update(dead_time_info(dataset))
     if mode in RAW_MODES:

@@ -702,6 +702,10 @@ def _export_ics_dataset(
         and not dataset.dimension_status.startswith(
             ("confirmed", "partial indexed acquisition:")
         )
+        and not (
+            dataset.storage_format == "lmsraw"
+            and len(dataset.plane_row_ranges) == dataset.plane_count
+        )
     ):
         results.append(
             {

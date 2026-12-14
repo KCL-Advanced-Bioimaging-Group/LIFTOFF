@@ -62,6 +62,22 @@ class WorkspacePreview(WorkspaceState):
         if not group:
             self.clear_pair_preview()
             return None
+        if linear_plane is not None:
+            available = tuple(
+                item
+                for item in group
+                if linear_plane < item.preview_plane_count
+            )
+            if not available:
+                self.clear_pair_preview()
+                self.status_label.setText(
+                    "No selected pair recorded this plane"
+                )
+                return None
+            if len(available) < len(group):
+                self._discard_channel_preview()
+                group = available
+                self.selected = group[0]
         mosaic = any(item.mosaic is not None for item in group)
         if mosaic:
             group = tuple(
@@ -310,13 +326,7 @@ class WorkspacePreview(WorkspaceState):
             self._apply_group_details_2()
             return
         if cube is None or error:
-            self._multichannel_sequence = None
-            self.histogram.multichannel_panels = None
-            self._multichannel_channel_panels = None
-            self.image.multichannel_mirror_layout = []
-            self.image.multichannel_combined_rois = False
-            self._pending_active_roi_restore = None
-            self._apply_group_details_2()
+            self._discard_channel_preview()
             return
         if current is None:
             raise RuntimeError("Channel sequence has no current dataset")
@@ -337,8 +347,19 @@ class WorkspacePreview(WorkspaceState):
         self._multichannel_sequence = None
         self._multichannel_channel_panels = None
         self.selected = group[0]
+        if self.selected.preview_plane_count != current.preview_plane_count:
+            self._main_window__show_dataset_2(self.selected)
         self._render_all_channels_2(panels)
         self.reflection_filter.restore_preview()
+
+    def _discard_channel_preview(self) -> None:
+        self._multichannel_sequence = None
+        self.histogram.multichannel_panels = None
+        self._multichannel_channel_panels = None
+        self.image.multichannel_mirror_layout = []
+        self.image.multichannel_combined_rois = False
+        self._pending_active_roi_restore = None
+        self._apply_group_details_2()
 
     def complete_preview(self, cube, error):
         """Complete preview."""

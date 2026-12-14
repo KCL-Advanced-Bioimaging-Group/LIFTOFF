@@ -229,7 +229,9 @@ def _group_key_2(dataset):
         dataset.timepoint_name,
         dataset.width,
         dataset.height,
-        dataset.frame_count,
+        dataset.declared_plane_count
+        if dataset.recorded_plane_count is not None
+        else dataset.frame_count,
         dataset.z_count,
         dataset.t_count,
     )
