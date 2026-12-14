@@ -45,10 +45,15 @@ def raw_image_orientation(
         )
     if values == (False, False, False):
         return RecordedOrientation(transform="identity")
+    supported_types = (
+        ("PulseVersion2", "RisingEdge")
+        if dataset.storage_format == "lmsraw"
+        else ("PulseVersion2",)
+    )
     if (
         values == (True, False, True)
         and dataset.storage_format in ("lmsraw", "compressed")
-        and dataset.detector_data_type == "PulseVersion2"
+        and dataset.detector_data_type in supported_types
         and dataset.width == dataset.height
     ):
         return RecordedOrientation(transform="rotate_90_clockwise")

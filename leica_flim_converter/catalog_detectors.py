@@ -13,6 +13,7 @@ from leica_xml import parse_xml
 from .data_types import RawChannel
 from .dataset import DatasetInfo
 from .optical_metadata import EmissionBand, read_emission_band
+from .source_acquisition import numbered_sequence_settings
 
 
 def positive_number(text: str | None) -> float | None:
@@ -132,31 +133,34 @@ def sequence_context(
     if dataset.sequence_count <= 1:
         return context, None
     indices = sequence_indices(context)
-    configs = []
-    for block in re.finditer(
-        r"<LDM_Block_Sequential_List\b[^>]*>(.*?)"
-        r"</LDM_Block_Sequential_List>",
+    lists = re.findall(
+        r"<LDM_Block_Sequential_List\b[^>]*>.*?</LDM_Block_Sequential_List>",
         context,
         re.DOTALL,
-    ):
-        configs = [
-            (match.group(), lif.parse_attrs(match.group(1)))
-            for match in re.finditer(
-                r"<ATLConfocalSettingDefinition\b([^>]*)>(.*?)"
-                r"</ATLConfocalSettingDefinition>",
-                block.group(1),
-                re.DOTALL,
-            )
-            if lif.parse_attrs(match.group(1)).get("IsEnabledForScanning")
-            == "1"
-        ]
-    if len(configs) != len(indices) or dataset.sequence_index not in indices:
+    )
+    if len(lists) != 1 or dataset.sequence_index not in indices:
         return "", None
-    body, attributes = configs[indices.index(dataset.sequence_index)]
+    try:
+        settings = parse_xml(lists[0]).findall("ATLConfocalSettingDefinition")
+    except ET.ParseError:
+        return "", None
+    enabled = [
+        node for node in settings if node.get("IsEnabledForScanning") == "1"
+    ]
+    if len(enabled) == len(indices):
+        selected = enabled[indices.index(dataset.sequence_index)]
+    else:
+        numbered = numbered_sequence_settings(settings)
+        if set(numbered) != set(indices):
+            return "", None
+        selected = numbered[dataset.sequence_index]
     laser_names = "".join(
         match.group() for match in re.finditer(r"<Laser\b[^>]*>", context)
     )
-    return body + laser_names, attributes.get("UserSettingName")
+    return (
+        ET.tostring(selected, encoding="unicode") + laser_names,
+        selected.get("UserSettingName"),
+    )
 
 
 def acquisition_context(xml: str, dataset: DatasetInfo) -> str:

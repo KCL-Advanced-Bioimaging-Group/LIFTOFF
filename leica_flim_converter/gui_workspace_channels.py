@@ -119,6 +119,12 @@ class WorkspaceChannels(WorkspaceState):
         count_lines = []
         for position, dataset in enumerate(group, 1):
             valid = valid_counts.get(dataset.key)
+            if (
+                self.current_plane is not None
+                and self.current_plane >= dataset.preview_plane_count
+            ):
+                count_lines.append(f"Channel {position}: plane not recorded")
+                continue
             valid_text = (
                 f"{valid:,} valid counts"
                 if valid is not None

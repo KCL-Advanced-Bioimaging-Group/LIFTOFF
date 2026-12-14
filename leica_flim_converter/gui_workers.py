@@ -23,6 +23,7 @@ from .ics_export import IcsExportCancelled, IcsExportOptions, export_ics_blocks
 from .native_decoder import decode_histogram_plane
 from .photon_selection import dead_time_info
 from .ptu_export import PtuExportCancelled, PtuExportOptions, export_ptu_blocks
+from .raw_container import raw_format_error
 from .raw_selection import RawArrivalIndices, decode_selected_raw
 from .timing import time_grid
 
@@ -181,13 +182,12 @@ class DecodeWorker(ResultWorker):
                 self.status.emit,
                 self.cancel_event.is_set,
             )
-        if (
-            self.dataset.storage_format != "lmsraw"
-            or self.dataset.detector_data_type != "PulseVersion2"
-        ):
+        if self.dataset.storage_format != "lmsraw":
             raise ValueError(
                 "Arrival-index preview requires a supported photon format"
             )
+        if error := raw_format_error(self.dataset):
+            raise ValueError(error)
         if (
             normalize_selection(self.event_flag_mask, "lmsraw")
             == RAW_ALL_PHOTONS
