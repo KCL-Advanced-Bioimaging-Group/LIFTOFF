@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,6 +19,9 @@ from PySide6.QtWidgets import (
 from .dataset import DatasetInfo
 from .histogram_core import HistogramCube
 
+if TYPE_CHECKING:
+    from .gui_intensity_levels import IntensityDistribution
+
 Roi = tuple[int | float, int | float, int | float, int | float]
 Fraction = tuple[float, float, float, float]
 
@@ -31,6 +34,18 @@ class ChannelSequence(TypedDict):
     current: DatasetInfo
     linear_plane: int | None
     panels: list[ChannelPanel]
+    mosaic_distributions: NotRequired[dict[str, IntensityDistribution]]
+
+
+class MosaicSlot(TypedDict):
+    """A recorded tile cell visible throughout a mosaic preview."""
+
+    dataset: DatasetInfo
+    image: None
+    composite_x: NotRequired[int]
+    composite_y: NotRequired[int]
+    header_height: NotRequired[int]
+    status: NotRequired[str]
 
 
 class ChannelPanel(TypedDict):
@@ -40,7 +55,6 @@ class ChannelPanel(TypedDict):
     image: QImage | None
     values: NDArray[np.uint64 | np.float64]
     events: int
-    backend: str
     elapsed: float
     nbytes: int
     dtype: str

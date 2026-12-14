@@ -71,13 +71,19 @@ class WorkspaceRois(WorkspaceState):
                     ),
                 )
                 if source["dataset"].tile_index == owner["dataset"].tile_index
-                else np.zeros_like(source["values"])
+                else np.zeros(
+                    rendered.get("mosaic_arrival_bins")
+                    or source["values"].size,
+                    dtype=source["values"].dtype,
+                )
             )
             rendered["series"] = [("Pixel", values, rendered["color"])]
         prefix = ""
         if owner["dataset"].mosaic is not None:
-            tile = owner["dataset"].mosaic.tiles[owner["dataset"].tile_index]
-            prefix = f"Tile {tile.row + 1}, {tile.column + 1}: "
+            label = owner["dataset"].mosaic.tile_title(
+                owner["dataset"].tile_index
+            )
+            prefix = f"{label}: "
         self.histogram.multichannel_scope = (
             f"{prefix}pixel ({local_x}, {local_y})"
         )
@@ -350,6 +356,7 @@ class WorkspaceRois(WorkspaceState):
                         for fraction in panel_fractions[index]
                     ],
                     True,
+                    empty_bins=rendered.get("mosaic_arrival_bins"),
                 )
                 rendered["series"] = [("All ROIs", values, QColor("#d97706"))]
             else:
@@ -369,7 +376,9 @@ class WorkspaceRois(WorkspaceState):
                         else channel_color
                     )
                     values = _panel_roi_values_2(
-                        source, panel_fractions[index], False
+                        source,
+                        panel_fractions[index],
+                        empty_bins=rendered.get("mosaic_arrival_bins"),
                     )
                     series.append((str(number), values, color))
                 rendered["series"] = series
@@ -385,12 +394,11 @@ class WorkspaceRois(WorkspaceState):
         return True
 
     def _bin_summary_2(self, photon_count):
-        return (
-            f"{int(photon_count):,}"
-            " photons | "
-            f"{self._bin_width_ps():.2f}"
-            " ps/bin"
-        )
+        return f"{int(photon_count):,} photons | {self._bin_units()}"
+
+    def _bin_units(self):
+        width = self._bin_width_ps()
+        return f"{width:.2f} ps/bin" if width > 0 else "Arrival bin index"
 
     def _combined_roi_values_2(self, indices):
         cube = self.cube
@@ -472,8 +480,7 @@ class WorkspaceRois(WorkspaceState):
                     " active ROI"
                     f"{('s' if len(active) != 1 else '')}"
                     " | "
-                    f"{self._bin_width_ps():.2f}"
-                    " ps/bin"
+                    f"{self._bin_units()}"
                 ),
             )
         self.image.update()
@@ -541,12 +548,7 @@ class WorkspaceRois(WorkspaceState):
         )
 
     def _summary_2(self, values):
-        return (
-            f"{int(np.nansum(values)):,}"
-            " photons | "
-            f"{self._bin_width_ps():.2f}"
-            " ps/bin"
-        )
+        return self._bin_summary_2(np.nansum(values))
 
     def _main_window__refresh_roi_histogram_5(self, *_args):
         if self.cube is None:

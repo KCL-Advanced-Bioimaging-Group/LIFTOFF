@@ -55,6 +55,7 @@ def acquisition_metadata(
         z_axis["spacingMetres"],
     )
     image = original_image(dataset)
+    threshold_stop = dataset.photon_threshold_stop
     return {
         "schema": "LeicaInterrogator.Acquisition",
         "schemaVersion": 1,
@@ -110,6 +111,11 @@ def acquisition_metadata(
             "frames": dataset.frame_repetitions,
             "lines": dataset.line_repetitions,
             "storageModel": dataset.repetition_storage_model,
+            **(
+                {"photonThresholdStop": threshold_stop.metadata()}
+                if threshold_stop is not None
+                else {}
+            ),
         },
     }
 

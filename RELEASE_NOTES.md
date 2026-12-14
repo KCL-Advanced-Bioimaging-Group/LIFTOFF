@@ -3,6 +3,29 @@
 The `validation/` paths in older entries refer to the historical evidence
 preserved in the local archive. See [Project history](developer/history/HISTORY_README.md).
 
+## 3.2.5 (source)
+
+- Open supported legacy Leica SP8 LMSRAW `RisingEdge` recordings, including
+  sequential acquisitions and stacks with verified partial rows or planes.
+  Use only indexed photon data. Reference tests compare decoded events and
+  raster positions with LAS X PTU exports.
+- Recognise more LMSRAW and LMSCOMPRESSED acquisition layouts. Recover the
+  verified frame passes of supported photon-threshold-stopped scans and
+  retain the saved Leica repetition setting in ICS and PTU metadata.
+- Display Navigator tiles as they decode, using a shared contrast scale for
+  each detector pair. Cancelling keeps the displayed tiles available for pixel
+  and ROI inspection. Failed tiles are labelled and decoding continues for the
+  remaining tiles.
+- Place tiles from flat Navigator position lists when the recorded stage
+  coordinates verify a grid. Use a common encoded-arrival axis across tiles in
+  each pair when calibrated timing is unavailable.
+- Reuse parsed metadata and intensity projections to speed up indexing. The
+  native compressed decoder uses memory mapping where available and buffered
+  reads otherwise. The workspace shows the storage format and decoder used.
+- Validate compressed photon coordinates before timing or reflection filtering
+  in previews and exports. PTU preserves the recorded raster orientation and
+  reports the viewer transform in its JSON sidecar when available.
+
 ## 3.2.4 (source)
 
 - Fit the main window and ICS/PTU export dialogs to the available screen area.

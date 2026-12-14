@@ -1,12 +1,13 @@
-# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.4
+# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.5
 
 LIFTOFF opens Leica LIF photon data for inspection and exports calibrated
 ICS histograms and PTU event files. The maintained source builds on the
 original 2.0 source and the validated 2.4 reference behavior.
 
-Version 3.2.4 fits the workspace and export dialogs to the current display,
-keeps multi-channel and mosaic histograms scrollable, and uses supported
-recorded FLIM orientation settings for image previews and ICS exports.
+Version 3.2.5 speeds up LIF indexing, adds support for legacy Leica SP8
+`RisingEdge` photon recordings, and recognises more Leica acquisition layouts.
+Navigator mosaics display each tile as it decodes. Tiles already displayed
+remain available for inspection if decoding is cancelled or a later tile fails.
 See the [release notes](RELEASE_NOTES.md) for details.
 
 Normal startup uses ordinary Python modules and two maintained native libraries.

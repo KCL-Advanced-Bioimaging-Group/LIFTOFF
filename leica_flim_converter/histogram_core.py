@@ -45,6 +45,7 @@ class HistogramCube:
     source_dataset_key: str | None = None
     linear_plane: int | None = None
     time_grid: TimeGrid | None = None
+    arrival_index_only: bool = False
     reflection_excluded_events: int = 0
     reflection_processing: dict | None = None
     spatial_orientation_source: str | None = None
@@ -74,6 +75,34 @@ class HistogramCube:
         )
 
 
+class CompressedPhotonCoordinateError(RuntimeError):
+    """A selected photon lies outside the encoded image width."""
+
+    def __init__(
+        self, row: int, x: int, width: int, dataset: DatasetInfo | None = None
+    ) -> None:
+        location = ""
+        if dataset is not None:
+            acquisition = dataset.acquisition_name or dataset.source.stem
+            detector = dataset.detector_name or dataset.channel_name
+            location = f" in acquisition {acquisition!r}"
+            if detector:
+                location += f", detector {detector!r}"
+            location += f", route {dataset.detector_route}"
+            if dataset.plane_count > 1 or dataset.mosaic is not None:
+                for plane in range(dataset.plane_count):
+                    first, length = dataset.plane_row_range(plane)
+                    if first <= row < first + length:
+                        label = dataset.plane_label(plane)
+                        if label:
+                            location += f", {label}"
+                        break
+        super().__init__(
+            f"Compressed photon X coordinate {x} is outside width {width} "
+            f"at encoded row {row}{location}."
+        )
+
+
 class HistogramAccumulator:
     """Vectorize all photon events in each row and immediately discard
     its tokens.
@@ -98,7 +127,9 @@ class HistogramAccumulator:
         self._class_lut[list(classes)] = True
         self._row_to_y = row_to_y or (lambda row: row % self.height)
 
-    def add_row(self, row: dict) -> None:
+    def add_row(
+        self, row: dict, *, dataset: DatasetInfo | None = None
+    ) -> None:
         """Compute add row."""
         self.rows += 1
         raw = row["tokens"]
@@ -134,12 +165,13 @@ class HistogramAccumulator:
             offsets, np.diff(np.r_[starts, len(values)])
         )
         x_steps = np.where((tokens >= 129) & (tokens <= 159), tokens & 31, 0)
-        x_at_token = np.cumsum(x_steps, dtype=np.int32)
+        x_at_token = np.cumsum(x_steps, dtype=np.int64)
         x = x_at_token[owners]
-        inside = (x >= 0) & (x < self.width)
-        x, arrivals = (x[inside], arrivals[inside])
-        if x.size == 0:
-            return
+        outside = x >= self.width
+        if outside.any():
+            raise CompressedPhotonCoordinateError(
+                int(row["line"]), int(x[outside.argmax()]), self.width, dataset
+            )
         self._accumulate_events(row, x, arrivals)
 
     def finish(self) -> HistogramCube:
@@ -281,6 +313,12 @@ def align_cube_to_linked_intensity(
     projection = cube.intensity
     if projection.shape != reference.shape:
         return cube
+    if projection.dtype == reference.dtype and np.array_equal(
+        projection, reference
+    ):
+        cube.spatial_alignment_absolute_error = 0
+        cube.spatial_alignment_correlation = 1.0
+        return cube
     if _severe_spatial_mismatch(projection, reference):
         if recorded is None:
             projection = _infer_spatial_orientation(
@@ -361,6 +399,11 @@ def decode_histogram_cube_python(
     started = perf_counter()
     if dataset.repetition_storage_model == "unresolved":
         raise RuntimeError(dataset.dimension_status)
+    overview = first_row == 0 and row_count is None
+    if overview and dataset.mosaic is not None and dataset.tile_index is None:
+        raise ValueError(
+            "Select a mosaic tile; stage positions cannot be summed"
+        )
     if progress:
         progress(f"Reading {dataset.display_name}")
     with dataset.source.open("rb") as handle:
@@ -380,17 +423,15 @@ def decode_histogram_cube_python(
         ),
         row_to_y=dataset.encoded_row_to_y,
     )
-    selected_rows = (
-        dataset.decoded_rows - first_row if row_count is None else row_count
-    )
-    if (
-        first_row < 0
-        or selected_rows <= 0
-        or first_row + selected_rows > dataset.decoded_rows
-    ):
-        raise ValueError(
-            "requested Python row range is outside the encoded block"
+    if row_count is None:
+        row_count = dataset.decoded_rows - first_row
+    ranges = ((first_row, row_count),)
+    if overview and dataset.plane_row_ranges:
+        ranges = tuple(
+            dataset.plane_row_range(plane)
+            for plane in range(dataset.plane_count)
         )
+    selected_rows = sum(length for _, length in ranges)
     if progress:
         progress(
             f"Building {bins}-bin pixel histograms for {dataset.display_name}"
@@ -400,18 +441,28 @@ def decode_histogram_cube_python(
         """Compute consume."""
         if cancelled and cancelled():
             raise DecodeCancelled("Histogram decode cancelled")
-        line = int(row["line"])
-        if line < first_row or line >= first_row + selected_rows:
-            return
-        accumulator.add_row(row)
+        accumulator.add_row(row, dataset=dataset)
         if progress and accumulator.rows % 8 == 0:
             progress(
                 f"Python decoder: {accumulator.rows}/{selected_rows} rows"
             )
 
-    _rows, _groups, errors, _consumed = codec.decode_descriptor_rows(
-        stream, lengths, flags, row_callback=consume, keep_rows=False
-    )
+    errors = []
+    for start, length in ranges:
+        if start < 0 or length <= 0 or start + length > dataset.decoded_rows:
+            raise ValueError(
+                "requested Python row range is outside the encoded block"
+            )
+        _, _, errors, _ = codec.decode_descriptor_rows(
+            stream,
+            lengths,
+            flags,
+            row_callback=consume,
+            keep_rows=False,
+            row_range=(start, length),
+        )
+        if errors:
+            break
     if errors or accumulator.rows != selected_rows:
         raise RuntimeError(
             "Incomplete histogram decode for "

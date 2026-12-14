@@ -8,16 +8,23 @@ from time import perf_counter
 
 from PySide6.QtCore import QThread, Signal, Slot
 
+from .calibrated_histogram import decode_calibrated
 from .catalog import IndexCancelled, scan_lif
 from .dataset import DatasetInfo
-from .decay import native_period_bins
-from .event_flags import PRIMARY_EVENT_FLAGS
+from .event_flags import (
+    PRIMARY_EVENT_FLAGS,
+    RAW_ALL_PHOTONS,
+    normalize_selection,
+)
 from .gui_models import connect_signal
 from .histogram import decode_histogram_cube
 from .histogram_core import DecodeCancelled, HistogramCube
 from .ics_export import IcsExportCancelled, IcsExportOptions, export_ics_blocks
 from .native_decoder import decode_histogram_plane
+from .photon_selection import dead_time_info
 from .ptu_export import PtuExportCancelled, PtuExportOptions, export_ptu_blocks
+from .raw_container import raw_format_error
+from .raw_selection import RawArrivalIndices, decode_selected_raw
 from .timing import time_grid
 
 
@@ -52,6 +59,7 @@ class ScanWorker(ResultWorker):
         super().__init__()
         self.paths = paths
         self.cancel_event = threading.Event()
+        self.indexed_paths: list[Path] | None = None
 
     def cancel(self) -> None:
         """Request safe cancellation at the next bounded work
@@ -65,26 +73,33 @@ class ScanWorker(ResultWorker):
         """
         started = perf_counter()
         datasets = []
+        errors = []
+        self.indexed_paths = []
         try:
             for index, path in enumerate(self.paths, 1):
                 self.status.emit(
                     f"Indexing {path.name} ({index}/{len(self.paths)})"
                 )
-                datasets.extend(
-                    scan_lif(
-                        path,
-                        progress=self.status.emit,
-                        cancelled=self.cancel_event.is_set,
+                try:
+                    datasets.extend(
+                        scan_lif(
+                            path,
+                            progress=self.status.emit,
+                            cancelled=self.cancel_event.is_set,
+                        )
                     )
-                )
-            self._complete(datasets, perf_counter() - started, "")
+                    self.indexed_paths.append(path)
+                except IndexCancelled:
+                    raise
+                # A source that failed cannot discard other sources.
+                # pylint: disable-next=broad-exception-caught
+                except Exception as exc:
+                    errors.append(f"{path.name}: {exc}")
+            self._complete(
+                datasets, perf_counter() - started, "\n".join(errors)
+            )
         except IndexCancelled:
             self._complete([], perf_counter() - started, "Cancelled")
-        # Convert unexpected worker failures into explicit user-facing
-        # errors.
-        # pylint: disable-next=broad-exception-caught
-        except Exception as exc:
-            self._complete([], perf_counter() - started, str(exc))
 
 
 class DecodeWorker(ResultWorker):
@@ -118,22 +133,17 @@ class DecodeWorker(ResultWorker):
         failure.
         """
         try:
+            if self.dataset.repetition_storage_model == "unresolved":
+                raise RuntimeError(self.dataset.dimension_status)
             try:
                 grid = time_grid(self.dataset, None)
             except ValueError:
-                grid = None
-            bins = (
-                grid.bins
-                if grid is not None
-                else native_period_bins(
-                    self.dataset.clock_period_s,
-                    self.dataset.laser_frequency_hz,
-                )
-            )
+                self._complete(self._arrival_preview(), "")
+                return
             if self.linear_plane is None:
                 cube = decode_histogram_cube(
                     self.dataset,
-                    bins=bins,
+                    bins=grid.bins,
                     grid=grid,
                     threads=self.threads,
                     progress=self.status.emit,
@@ -145,7 +155,7 @@ class DecodeWorker(ResultWorker):
                 cube = decode_histogram_plane(
                     self.dataset,
                     self.linear_plane,
-                    bins=bins,
+                    bins=grid.bins,
                     grid=grid,
                     threads=self.threads,
                     progress=self.status.emit,
@@ -161,6 +171,45 @@ class DecodeWorker(ResultWorker):
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
             self._complete(None, str(exc))
+
+    def _arrival_preview(self) -> HistogramCube:
+        if self.dataset.storage_format == "compressed":
+            return decode_calibrated(
+                self.dataset,
+                None,
+                self.linear_plane,
+                self.event_flag_mask,
+                self.status.emit,
+                self.cancel_event.is_set,
+            )
+        if self.dataset.storage_format != "lmsraw":
+            raise ValueError(
+                "Arrival-index preview requires a supported photon format"
+            )
+        if error := raw_format_error(self.dataset):
+            raise ValueError(error)
+        if (
+            normalize_selection(self.event_flag_mask, "lmsraw")
+            == RAW_ALL_PHOTONS
+        ):
+            try:
+                dead_time_info(self.dataset)
+            except (ValueError, RuntimeError) as error:
+                raise ValueError(
+                    f"{error}. Choose First Photons or Single-event Photons "
+                    "to preview encoded arrival indices."
+                ) from error
+        grid = RawArrivalIndices()
+        return decode_selected_raw(
+            self.dataset,
+            bins=grid.bins,
+            linear_plane=self.linear_plane,
+            progress=self.status.emit,
+            cancelled=self.cancel_event.is_set,
+            threads=self.threads,
+            event_flag_mask=self.event_flag_mask,
+            grid=grid,
+        )
 
 
 class IcsExportWorker(ResultWorker):

@@ -12,13 +12,13 @@ from PySide6.QtWidgets import QListWidgetItem, QMessageBox
 
 from .dataset import DatasetInfo
 from .event_flags import selection_name
+from .gui_dataset_list import SOURCE_FORMAT_ROLE
 from .gui_helpers import (
     _channel_description_2,
     _compose_channel_images_2,
     _group_key_2,
     _make_group_item_2,
     _sorted_group_2,
-    _unique_join_2,
     summary_heading,
 )
 from .gui_workspace_state import WorkspaceState
@@ -119,6 +119,12 @@ class WorkspaceChannels(WorkspaceState):
         count_lines = []
         for position, dataset in enumerate(group, 1):
             valid = valid_counts.get(dataset.key)
+            if (
+                self.current_plane is not None
+                and self.current_plane >= dataset.preview_plane_count
+            ):
+                count_lines.append(f"Channel {position}: plane not recorded")
+                continue
             valid_text = (
                 f"{valid:,} valid counts"
                 if valid is not None
@@ -161,7 +167,9 @@ class WorkspaceChannels(WorkspaceState):
             QMessageBox.information(
                 self,
                 "FLIM block unavailable",
-                "This Leica block contains no encoded FLIM rows.",
+                dataset.dimension_status
+                if dataset.repetition_storage_model == "unresolved"
+                else "This Leica block contains no encoded FLIM rows.",
             )
             return
         self.cube = None
@@ -256,6 +264,16 @@ class WorkspaceChannels(WorkspaceState):
         selected_item = None
         for identity in source_order:
             source = source_paths[identity]
+            groups = by_source[identity]
+            formats = " / ".join(
+                sorted(
+                    {
+                        item.storage_format_label
+                        for group in groups
+                        for item in group
+                    }
+                )
+            )
             header = QListWidgetItem(source.name)
             header_font = header.font()
             header_font.setBold(True)
@@ -263,8 +281,10 @@ class WorkspaceChannels(WorkspaceState):
             header.setToolTip(str(source))
             header.setFlags(Qt.ItemFlag.ItemIsEnabled)
             header.setData(Qt.ItemDataRole.UserRole, None)
+            header.setData(SOURCE_FORMAT_ROLE, formats)
+            header.setData(Qt.ItemDataRole.AccessibleDescriptionRole, formats)
             self.block_list.addItem(header)
-            for group in by_source[identity]:
+            for group in groups:
                 item = _make_group_item_2(group)
                 first = group[0]
                 self._channel_groups_by_first_key[first.key] = tuple(group)
@@ -344,18 +364,24 @@ class WorkspaceChannels(WorkspaceState):
                 linear_plane,
             )
         self.plane_combo.setCurrentIndex(
-            1
-            if dataset.storage_format == "lmsraw"
-            and dataset.preview_plane_count > 1
-            else 0
+            1 if dataset.preview_plane_count > 1 else 0
         )
         self.plane_combo.blockSignals(False)
         self.plane_controls.setVisible(dataset.preview_plane_count > 1)
 
-    def _render_all_channels_2(self, panels):
+    def _render_all_channels_2(self, panels, composite=None):
+        slots = self.image.mosaic_slots
         pairs = list(
-            dict.fromkeys(panel["dataset"].pair_key for panel in panels)
+            dict.fromkeys(
+                panel["dataset"].pair_key
+                for panel in (slots.values() if slots else panels)
+            )
         )
+        incomplete_pairs = {
+            slot["dataset"].pair_key
+            for slot in slots.values()
+            if slot.get("status")
+        }
         if panels and panels[0]["dataset"].mosaic is not None:
             panels.sort(
                 key=lambda panel: (
@@ -368,15 +394,21 @@ class WorkspaceChannels(WorkspaceState):
                     .column,
                 )
             )
+        mosaic_arrival_bins: dict[str, int] = {}
         for panel in panels:
-            self._channel_valid_counts[panel["dataset"].key] = int(
-                panel["events"]
-            )
-        composite = _compose_channel_images_2(panels)
+            dataset = panel["dataset"]
+            self._channel_valid_counts[dataset.key] = int(panel["events"])
+            if dataset.mosaic is not None and panel["cube"].arrival_index_only:
+                mosaic_arrival_bins[dataset.pair_key] = max(
+                    mosaic_arrival_bins.get(dataset.pair_key, 0),
+                    len(panel["values"]),
+                )
+        if composite is None:
+            composite = _compose_channel_images_2(panels, slots)
         if composite is not None:
             self.image.image = composite
             self.image.contrast.set_intensities(
-                [panel["cube"].intensity for panel in panels], panels
+                [panel["intensity"] for panel in panels], panels
             )
             if panels[0]["dataset"].mosaic is not None:
                 self.image.shape = (composite.height(), composite.width())
@@ -417,8 +449,7 @@ class WorkspaceChannels(WorkspaceState):
             dataset = panel["dataset"]
             title = _channel_description_2(dataset, position)
             if dataset.mosaic is not None and dataset.tile_index is not None:
-                tile = dataset.mosaic.tiles[dataset.tile_index]
-                title = f"Tile {tile.row + 1}, {tile.column + 1}"
+                title = dataset.mosaic.tile_title(dataset.tile_index)
                 if len(pairs) > 1:
                     title += "\n" + _channel_description_2(dataset, position)
             histogram_panels.append(
@@ -435,14 +466,21 @@ class WorkspaceChannels(WorkspaceState):
                     "mosaic_pair_key": dataset.pair_key
                     if dataset.mosaic is not None
                     else None,
+                    "mosaic_arrival_bins": mosaic_arrival_bins.get(
+                        dataset.pair_key
+                    ),
                     "mosaic_tile_index": dataset.tile_index,
-                    "mosaic_pair_title": "Mosaic\n"
+                    "mosaic_pair_title": (
+                        "Mosaic (decoded tiles)\n"
+                        if dataset.pair_key in incomplete_pairs
+                        else "Mosaic\n"
+                    )
                     + _channel_description_2(dataset),
                     "x_axis_label": (
-                        f"Time bins | {dataset.clock_period_s * 1e12:.2f} "
-                        "ps/bin"
-                        if dataset.clock_period_s
-                        else "Time bins"
+                        "Time bins | "
+                        f"{panel['cube'].time_grid.step_s * 1e12:.2f} ps/bin"
+                        if panel["cube"].time_grid is not None
+                        else "Arrival bin index"
                     ),
                 }
             )
@@ -466,8 +504,8 @@ class WorkspaceChannels(WorkspaceState):
             " MB total, "
             f"{'/'.join(dtypes)}"
         )
-        self.backend_label.setText(
-            "Decoder: " + _unique_join_2(panel["backend"] for panel in panels)
+        self._set_decoder_status(
+            (panel["dataset"], panel["cube"]) for panel in panels
         )
         self._set_decoder_time(
             f"{sum(panel['elapsed'] for panel in panels):.3f} s total"
@@ -487,17 +525,17 @@ class WorkspaceChannels(WorkspaceState):
             dataset = panels[0]["dataset"]
             layout = dataset.mosaic
             self.fields["Dimensions"].setText(
-                f"{layout.columns} x {layout.rows} tiles | "
+                f"{layout.grid_label} | "
                 f"{dataset.width} x {dataset.height} pixels per tile | "
                 f"T={dataset.t_count}, Z={dataset.z_count}"
             )
             self.image_title.setText(
-                f"{layout.columns} x {layout.rows} tiles | "
+                f"{layout.grid_label} | "
                 + (
                     f"Ex. {dataset.excitation_label} / "
                     f"Em. {dataset.emission_filter_band}"
-                    if len(totals) == 1
-                    else f"{len(totals)} excitation/emission pairs"
+                    if len(pairs) == 1
+                    else f"{len(pairs)} excitation/emission pairs"
                 )
             )
             self.fields["Rows"].setText(
@@ -509,7 +547,7 @@ class WorkspaceChannels(WorkspaceState):
             self.image_title.show()
             self.status_label.setText(
                 f"Ready: {sum(totals.values()):,} photons across "
-                f"{layout.columns * layout.rows} tiles"
+                f"{len(layout.tiles)} tiles"
                 + (f" x {len(totals)} pairs" if len(totals) > 1 else "")
             )
         else:
@@ -532,6 +570,15 @@ class WorkspaceChannels(WorkspaceState):
 
     def _report_channel_arrival_window(self, panels):
         """Report exclusions across every displayed channel and tile."""
+        if any(panel["cube"].arrival_index_only for panel in panels):
+            self.fields["Histogram cube"].setToolTip(
+                "Some previews use encoded arrival indices. Calibrated "
+                "exports require the recorded clock and laser frequency."
+            )
+            self.status_label.setText(
+                self.status_label.text() + " | Uncalibrated arrival bins"
+            )
+            return
         excluded = sum(panel["cube"].overflow_events for panel in panels)
         self.fields["Histogram cube"].setToolTip(
             f"Arrival window excludes {excluded:,} selected photons "

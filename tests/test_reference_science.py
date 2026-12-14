@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from leica_flim_converter.catalog import DatasetInfo, scan_lif
+from leica_flim_converter.linked_intensity import read_intensity_plane
 from leica_flim_converter.native_decoder import decode_histogram_plane
 
 FIXTURE = Path(__file__).parent / "fixtures" / "reference_240_science.json"
@@ -94,6 +95,22 @@ def test_catalogue_metadata(
             ), key
 
 
+def _check_recovered_plane(dataset, plane, reference, options):
+    """Compare recovered counts with the stored Leica image."""
+    cube = decode_histogram_plane(dataset, plane, bins=128, **options)
+    intensity = read_intensity_plane(dataset, plane)
+    assert intensity is not None
+    assert cube.counts.shape == (128, *intensity.shape)
+    assert cube.events == reference["events"]
+    assert cube.overflow_events == reference["overflow"]
+    assert (
+        hashlib.sha256(cube.counts.astype("<u4").tobytes()).hexdigest()
+        == reference["sha256"]
+    )
+    correlation = np.corrcoef(cube.intensity.ravel(), intensity.ravel())[0, 1]
+    assert correlation > 0.997
+
+
 @pytest.mark.real_data
 @pytest.mark.parametrize("threads", [1, 4, 16])
 @pytest.mark.parametrize(
@@ -116,10 +133,21 @@ def test_complete_histogram_parity(
         pytest.skip("Optional example LIF is unavailable")
     dataset = catalogues[filename][index]
     options = {"event_flag_mask": expected["mask"], "threads": threads}
+    corrections = METADATA_CORRECTIONS.get(filename, {}).get(
+        dataset.memory_id, {}
+    )
+    recovery = corrections.get("recoveredPlanes", {}).get(
+        str(expected["mask"])
+    )
+    if recovery is not None:
+        _check_recovered_plane(dataset, expected["plane"], recovery, options)
+        return
     if "error" in expected:
         with pytest.raises(RuntimeError) as error:
             decode_histogram_plane(dataset, expected["plane"], **options)
-        assert str(error.value) == expected["error"]
+        assert str(error.value) == corrections.get(
+            "dimension_status", expected["error"]
+        )
         return
     cube = decode_histogram_plane(
         dataset, expected["plane"], bins=expected["shape"][0], **options

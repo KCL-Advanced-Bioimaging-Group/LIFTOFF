@@ -34,6 +34,22 @@ CancelCheck = Callable[[], bool]
 
 
 @dataclass(frozen=True)
+class RawArrivalIndices:
+    """Map the eight recorded PulseVersion2 arrival bits directly."""
+
+    bins: int = 256
+
+    def lookup(self) -> np.ndarray:
+        """Provide the native decoder's bounded identity lookup."""
+        return np.r_[np.arange(self.bins, dtype=np.int32), np.int32(-1)]
+
+    @staticmethod
+    def indices(arrivals: np.ndarray) -> np.ndarray:
+        """Keep encoded arrival indices for the Python decoder."""
+        return arrivals.astype(np.int64)
+
+
+@dataclass(frozen=True)
 class _RawSelection:
     """One validated plane selection shared by both decoding
     backends.
@@ -50,7 +66,7 @@ class _RawSelection:
     threads: int
     progress: Progress | None
     cancelled: CancelCheck | None
-    grid: TimeGrid | None
+    grid: TimeGrid | RawArrivalIndices | None
 
 
 @lru_cache(maxsize=1)
@@ -285,7 +301,7 @@ def decode_selected_raw(
     prefer_native: bool = True,
     prepared: RawPreparedDecoder | None = None,
     event_flag_mask: int = PRIMARY_EVENT_FLAGS,
-    grid: TimeGrid | None = None,
+    grid: TimeGrid | RawArrivalIndices | None = None,
 ) -> HistogramCube:
     """Use identical selection semantics in the Python and native
     paths.
@@ -309,8 +325,12 @@ def decode_selected_raw(
         if mode == RAW_ALL_PHOTONS
         else 0
     )
-    period = native_period_bins(
-        dataset.clock_period_s, dataset.laser_frequency_hz
+    period = (
+        grid.bins
+        if isinstance(grid, RawArrivalIndices)
+        else native_period_bins(
+            dataset.clock_period_s, dataset.laser_frequency_hz
+        )
     )
     if prepared is not None and prepared.dataset.key != dataset.key:
         raise ValueError("Prepared decoder belongs to another recorded pair")
@@ -367,7 +387,8 @@ def decode_selected_raw(
                 else "lmsraw-native-event-filter"
             )
         cube = HistogramCube(
-            time_grid=grid,
+            time_grid=grid if isinstance(grid, TimeGrid) else None,
+            arrival_index_only=isinstance(grid, RawArrivalIndices),
             counts=counts,
             events=totals[0],
             overflow_events=totals[1],

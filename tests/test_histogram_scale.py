@@ -114,7 +114,7 @@ def test_logarithmic_sparse_curves(counts: list[int]) -> None:
 
 
 def test_logarithmic_axis_labels(qtbot: QtBot) -> None:
-    """Log ticks show photon counts, while x labels keep native bins."""
+    """Log ticks show photon counts and uncalibrated arrival indices."""
     plot = HistogramPlot()
     qtbot.addWidget(plot)
     plot.log_scale_button.click()
@@ -138,7 +138,7 @@ def test_logarithmic_axis_labels(qtbot: QtBot) -> None:
         "6",
         "0",
         "127",
-        "Time bins",
+        "Arrival bin index",
         "Photon counts",
     ]
 

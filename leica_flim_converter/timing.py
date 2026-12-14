@@ -11,6 +11,7 @@ import numpy as np
 if TYPE_CHECKING:
     from .dataset import DatasetInfo
 
+MAX_NATIVE_BINS = 32768
 ICS_BIN_CHOICES = (
     16,
     32,
@@ -23,7 +24,7 @@ ICS_BIN_CHOICES = (
     4096,
     8192,
     16384,
-    32768,
+    MAX_NATIVE_BINS,
 )
 
 
@@ -96,7 +97,7 @@ def recorded_timing(dataset: DatasetInfo) -> AcquisitionTiming:
 
     def quantity(value, units, existing, source):
         if not _positive(value):
-            return TimingValue(units=units)
+            return TimingValue(units=units, source=existing.source)
         return TimingValue(value, units, existing.source or source, "recorded")
 
     return AcquisitionTiming(
@@ -121,9 +122,17 @@ def require_calibration(dataset: DatasetInfo) -> tuple[float, float]:
     timing = recorded_timing(dataset)
     clock, frequency = timing.clock.value, timing.laser_frequency.value
     if not _positive(clock) or not _positive(frequency):
+        unavailable = ", ".join(
+            f"{label} ({value.source or 'missing in acquisition'})"
+            for label, value in (
+                ("ClockPeriod", timing.clock),
+                ("LaserPulseFrequency", timing.laser_frequency),
+            )
+            if not _positive(value.value)
+        )
         raise ValueError(
             "Calibrated export requires a recorded positive arrival clock "
-            "and laser frequency; timing is unavailable"
+            f"and laser frequency. Timing is unavailable for {unavailable}."
         )
     assert clock is not None and frequency is not None
     if not math.isfinite(1.0 / frequency / clock):
@@ -163,7 +172,7 @@ def numeric_time_window(dataset: DatasetInfo) -> NumericTimeWindow:
     lower = 1 << max(0, math.floor(math.log2(native_period)))
     upper = lower * 2
     count = lower if native_period - lower <= upper - native_period else upper
-    if count > 32768:
+    if count > MAX_NATIVE_BINS:
         raise ValueError("Numeric timing window exceeds 32768 native bins")
     return NumericTimeWindow(count, frequency, role)
 
@@ -249,7 +258,7 @@ def time_grid(dataset: DatasetInfo, bins: int | None) -> TimeGrid:
         # Native bins retain their entire width; no rounded-period
         # scaling.
         count = max(1, math.ceil(native_period))
-        if count > 32768:
+        if count > MAX_NATIVE_BINS:
             raise ValueError("Native timing window exceeds 32768 arrival bins")
         return TimeGrid(count, clock, clock, 1.0, "native")
     if bins not in ICS_BIN_CHOICES:

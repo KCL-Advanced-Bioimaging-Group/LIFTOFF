@@ -1,6 +1,7 @@
 """Real Navigator decoding and independently inspected ICS output."""
 
 import json
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,10 +10,16 @@ import pytest
 
 from leica_flim_converter.catalog import scan_lif
 from leica_flim_converter.dataset import DatasetInfo
+from leica_flim_converter.event_flags import ALL_EVENT_FLAGS
 from leica_flim_converter.export_inspection import read_ics
 from leica_flim_converter.ics_export import IcsExportOptions, export_ics_blocks
+from leica_flim_converter.linked_intensity import read_intensity_plane
 from leica_flim_converter.mosaic_views import tile_view
-from leica_flim_converter.native_decoder import decode_histogram_plane
+from leica_flim_converter.native_decoder import (
+    NativeDecoderUnavailableError,
+    NativePreparedDecoder,
+    decode_histogram_plane,
+)
 from tests.test_reference_science import example_path
 
 
@@ -23,6 +30,51 @@ def navigator_fixture() -> DatasetInfo:
     if path is None:
         pytest.skip("Optional Navigator mosaic is unavailable")
     return next(d for d in scan_lif(path) if d.acquisition_name == "R1 (4)")
+
+
+@pytest.mark.real_data
+def test_compressed_flat_positions_and_recorded_rotation() -> None:
+    """Recover the sparse grid and align the compressed FLIM pixels."""
+    path = example_path("R2.lif")
+    if path is None:
+        pytest.skip("Optional compressed mosaic is unavailable")
+    dataset = next(d for d in scan_lif(path) if d.acquisition_name == "R2")
+    assert dataset.storage_format == "compressed"
+    layout = dataset.mosaic
+    assert layout is not None
+    assert (layout.columns, layout.rows) == (11, 11)
+    assert layout.placement_source == "Stage coordinates"
+    occupancy = Counter(tile.row for tile in layout.tiles)
+    assert [occupancy[row] for row in range(layout.rows)] == [
+        7,
+        9,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        9,
+        7,
+    ]
+    assert len({(tile.column, tile.row) for tile in layout.tiles}) == 109
+    for index, cell in [(0, (2, 0)), (54, (5, 5)), (108, (8, 10))]:
+        tile = layout.tiles[index]
+        assert (tile.column, tile.row) == cell
+        assert dataset.plane_row_range(index) == (index * 512, 512)
+    try:
+        with NativePreparedDecoder(dataset) as prepared:
+            cube = prepared.decode_plane(
+                54, bins=1, threads=4, event_flag_mask=ALL_EVENT_FLAGS
+            )
+    except NativeDecoderUnavailableError:
+        pytest.skip("The large optional fixture needs the native decoder")
+    assert cube.spatial_transform == "rotate_90_clockwise"
+    assert cube.spatial_orientation_warning is None
+    reference = read_intensity_plane(dataset, 54)
+    assert reference is not None
+    np.testing.assert_array_equal(cube.intensity, reference)
 
 
 @pytest.mark.real_data

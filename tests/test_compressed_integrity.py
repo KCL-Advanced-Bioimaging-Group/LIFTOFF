@@ -1,12 +1,15 @@
-"""Reject missing indexes in previews and scientific exports."""
+"""Check compressed data integrity in previews and exports."""
 
 import struct
 from dataclasses import replace
 
 import pytest
 
+from leica_flim_converter import native_decoder
 from leica_flim_converter.catalog import scan_lif
 from leica_flim_converter.gui_helpers import _esp_validate_dataset_2
+from leica_flim_converter.gui_workers import DecodeWorker
+from leica_flim_converter.histogram_core import CompressedPhotonCoordinateError
 from leica_flim_converter.ics_export import IcsExportOptions, export_ics_blocks
 from leica_flim_converter.native_decoder import decode_histogram_plane
 from leica_flim_converter.ptu_export import (
@@ -14,8 +17,113 @@ from leica_flim_converter.ptu_export import (
     export_ptu_blocks,
     write_dataset_ptu,
 )
+from leica_flim_converter.reflection_export import ReflectionWindow
 from tests.compressed_fixture import mixed_compressed_lif
+from tests.compressed_stack_fixture import compressed_stack_lif
 from tests.test_reference_science import example_path
+
+
+def _native_unavailable():
+    """Exercise the Python preview and export paths."""
+    raise native_decoder.NativeDecoderUnavailableError(
+        "Missing native library"
+    )
+
+
+@pytest.mark.parametrize("backend", ["native", "python", "indices"])
+def test_preview_checks_selected_coordinates_before_timing(
+    tmp_path, qtbot, monkeypatch, backend
+):
+    """Reject a photon past both the pixel and timing windows."""
+    source = mixed_compressed_lif(
+        tmp_path / "invalid-pixel.lif", first_row_suffix=b"\xa0\xc2\x07"
+    )
+    dataset = scan_lif(source)[0]
+    if backend == "indices":
+        dataset = replace(
+            dataset,
+            acquisition_timing=None,
+            clock_period_s=None,
+            laser_frequency_hz=None,
+        )
+    elif backend == "python":
+        monkeypatch.setattr(
+            native_decoder, "_load_library", _native_unavailable
+        )
+    elif not native_decoder.native_decoder_info()["available"]:
+        pytest.skip("Native decoder unavailable")
+
+    worker = DecodeWorker(dataset, 2)
+    with qtbot.waitSignal(worker.completed) as completed:
+        worker.start()
+    cube, error = completed.args
+    assert cube is None
+    assert error == (
+        "Compressed photon X coordinate 3 is outside width 3 at encoded row 0"
+        " in acquisition 'Mixed compressed', detector 'HyD X 3', route 0."
+    )
+    if backend == "python":
+        with pytest.raises(CompressedPhotonCoordinateError) as failure:
+            decode_histogram_plane(dataset, 0, prefer_native=False)
+        assert str(failure.value) == error
+
+    worker = DecodeWorker(dataset, 2, event_flag_mask=1)
+    with qtbot.waitSignal(worker.completed) as completed:
+        worker.start()
+    cube, error = completed.args
+    assert not error and cube.events > 0
+    assert cube.arrival_index_only == (backend == "indices")
+
+
+@pytest.mark.parametrize("backend", ["native", "python", "ptu"])
+def test_coordinate_failure_keeps_later_batch_outputs(
+    tmp_path, monkeypatch, backend
+):
+    """Check the earliest bad row before reflection filtering."""
+    source = compressed_stack_lif(
+        tmp_path / "invalid-plane.lif",
+        row_suffixes={8: b"\xa0\x05", 9: b"\x82\xa0\x05"},
+    )
+    first, second = scan_lif(source)
+    assert first.plane_row_range(1)[0] == 6
+    windows = (ReflectionWindow(first.key, 4, 6, (1,)),)
+    selections = {first.key: (0, 1, 2), second.key: (1,)}
+    destination = tmp_path / "exports"
+    if backend == "ptu":
+        result = export_ptu_blocks(
+            [first, second],
+            destination,
+            PtuExportOptions(reflection_windows=windows),
+            plane_selection=selections,
+        )
+    else:
+        if backend == "python":
+            monkeypatch.setattr(
+                native_decoder, "_load_library", _native_unavailable
+            )
+        elif not native_decoder.native_decoder_info()["available"]:
+            pytest.skip("Native decoder unavailable")
+        result = export_ics_blocks(
+            [first, second],
+            destination,
+            IcsExportOptions(bins=None, threads=4, reflection_windows=windows),
+            plane_selection=selections,
+        )
+    assert [item["status"] for item in result] == [
+        "exported",
+        "failed",
+        "exported",
+        "exported",
+    ]
+    assert [item["linearPlane"] for item in result] == [0, 1, 2, 1]
+    assert result[1]["error"] == (
+        "Compressed photon X coordinate 5 is outside width 5 at encoded row 8"
+        " in acquisition 'Compressed stack', detector 'HyD X 3', route 0, "
+        "t001_z002."
+    )
+    extension = "ptu" if backend == "ptu" else "ics"
+    assert len(list(destination.glob(f"*.{extension}"))) == 3
+    assert not list(destination.glob("*.part"))
 
 
 @pytest.mark.parametrize(
@@ -123,6 +231,38 @@ def test_preflight_cache_tracks_layout(raw_dataset):
     assert not ready
     assert reason == "Audit layout changed"
     assert _esp_validate_dataset_2(raw_dataset)[0]
+
+
+def test_python_preflight_checks_compressed_group_headers(
+    tmp_path, monkeypatch
+):
+    """Use the Python decoder when native setup is unavailable."""
+    source = mixed_compressed_lif(tmp_path / "exemplar.lif")
+    dataset = scan_lif(source)[0]
+
+    monkeypatch.setattr(native_decoder, "_load_library", _native_unavailable)
+    ready, reason = _esp_validate_dataset_2(dataset)
+    assert ready, reason
+    assert (
+        export_ics_blocks([dataset], tmp_path, IcsExportOptions(bins=None))[0][
+            "status"
+        ]
+        == "exported"
+    )
+    assert export_ptu_blocks([dataset], tmp_path)[0]["status"] == "exported"
+    # Change the dynamic header's declared bit length after indexing.
+    damaged = tmp_path / "damaged.lif"
+    content = bytearray(source.read_bytes())
+    _, start, size, *_ = struct.unpack_from(
+        "<8Q", content, dataset.block_start
+    )
+    offset = dataset.block_start + start + size + 4
+    value = struct.unpack_from("<I", content, offset)[0]
+    struct.pack_into("<I", content, offset, value - 1)
+    damaged.write_bytes(content)
+    ready, reason = _esp_validate_dataset_2(replace(dataset, source=damaged))
+    assert not ready
+    assert "group header" in reason
 
 
 @pytest.mark.real_data

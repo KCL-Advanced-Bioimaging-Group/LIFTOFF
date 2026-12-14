@@ -10,14 +10,17 @@ from PySide6.QtWidgets import QFrame, QWidget
 
 from .gui_helpers import _roi_key_3
 from .gui_intensity_contrast import IntensityContrast
-from .gui_intensity_levels import render_intensity
-from .gui_models import Roi
-from .gui_mosaic import mirror_rectangles
+from .gui_intensity_levels import (
+    DEFAULT_INTENSITY_PERCENTILES,
+    render_intensity,
+)
+from .gui_models import MosaicSlot, Roi
+from .gui_mosaic import draw_mosaic_statuses, mirror_rectangles
 
 
 def image_from_counts(intensity: np.ndarray) -> QImage:
     """Render intensity with the preview's usual percentile contrast."""
-    low, high = np.percentile(intensity, (0, 99.8))
+    low, high = np.percentile(intensity, DEFAULT_INTENSITY_PERCENTILES)
     return render_intensity(intensity, float(low), float(high))
 
 
@@ -50,6 +53,7 @@ class ImageCanvas(QWidget):
         self.setMouseTracking(True)
         self._pixel_hover_active = False
         self.image = None
+        self.mosaic_slots: dict[str, MosaicSlot] = {}
         self.contrast = IntensityContrast(self)
         self.shape = (0, 0)
         self.image_rect = QRectF()
@@ -70,6 +74,7 @@ class ImageCanvas(QWidget):
 
     def _image_canvas_clear_image_3(self) -> None:
         self.image = None
+        self.mosaic_slots.clear()
         self.contrast.set_intensities([])
         self.shape = (0, 0)
         self.clear_roi()
@@ -400,6 +405,10 @@ class ImageCanvas(QWidget):
         painter.drawImage(base, self.image, source)
         painter.save()
         painter.setClipRect(base)
+        if self.mosaic_slots:
+            painter.save()
+            draw_mosaic_statuses(painter, self.mosaic_slots, base, source)
+            painter.restore()
         self.ensure_roi_colors()
         regions: list[tuple[int | None, Roi]] = list(enumerate(self.rois))
         pending = self._image_canvas__drag_roi_2()

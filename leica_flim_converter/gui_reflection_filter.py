@@ -275,12 +275,10 @@ class ReflectionPhotonFilter(QWidget):
             ):
                 panel = source.copy()
                 counts = source["cube"].counts
-                bounds = markers.omitted(
-                    markers.graph_key(graph, counts.shape[0], index)
-                )
+                key = markers.graph_key(graph, counts.shape[0], index)
+                bounds = markers.omitted(key)
                 if bounds is not None:
                     original = source["cube"]
-                    key = markers.graph_key(graph, counts.shape[0], index)
                     derived = corrected_cube(
                         original,
                         bounds,
@@ -294,7 +292,9 @@ class ReflectionPhotonFilter(QWidget):
                     panel["intensity"] = intensity
                     panel["image"] = image_from_counts(intensity)
                 displayed.append(panel)
-            owner.image.image = _compose_channel_images_2(displayed)
+            owner.image.image = _compose_channel_images_2(
+                displayed, owner.image.mosaic_slots
+            )
             owner.image.contrast.set_intensities(
                 [
                     panel["intensity"]

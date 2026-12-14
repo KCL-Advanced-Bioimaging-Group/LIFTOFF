@@ -15,7 +15,7 @@ from .event_flags import (
     RAW_ALL_PHOTONS,
     markers_from_mask,
 )
-from .histogram_core import DecodeCancelled
+from .histogram_core import CompressedPhotonCoordinateError, DecodeCancelled
 from .photon_selection import dead_time_info, plane_starts, select_raw_vectors
 from .raw_decoder import RawPreparedDecoder
 
@@ -40,6 +40,8 @@ def _compressed_rows(
         data = handle.read(dataset.block_end - dataset.block_start)
     _header, stream, lengths, flags = codec.load_container_bytes(data)
     seen = 0
+    width = dataset.width
+    markers = set(markers_from_mask(event_flag_mask, dataset.detector_route))
 
     def row_callback(row: dict) -> None:
         """Compute row callback."""
@@ -48,17 +50,13 @@ def _compressed_rows(
             raise PhotonStreamCancelled("PTU export cancelled")
         line = int(row["line"])
         if first_row <= line < first_row + row_count:
-            events = [
-                (x, dt, 1 if marker & 0xF8 == 184 else 0)
-                for _line, x, dt, marker in codec.iter_event_tuples(
-                    [row],
-                    set(
-                        markers_from_mask(
-                            event_flag_mask, dataset.detector_route
-                        )
-                    ),
-                )
-            ]
+            events = []
+            for _, x, dt, marker in codec.iter_event_tuples([row], markers):
+                if x >= width:
+                    raise CompressedPhotonCoordinateError(
+                        line, x, width, dataset
+                    )
+                events.append((x, dt, 1 if marker & 0xF8 == 184 else 0))
             consume(line, events)
             seen += 1
             update_interval = max(64, row_count // 200)

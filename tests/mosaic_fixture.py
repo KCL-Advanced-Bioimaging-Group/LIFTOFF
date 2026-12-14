@@ -86,14 +86,16 @@ def _raw_metadata(cells, times, depths, channels):
     return raw
 
 
-def _image_metadata(columns, rows, count, channels, depths, times):
+def _image_metadata(cells, channels, depths, times):
+    count = len(cells)
     tile_info = (
         '<Attachment Name="TileScanInfo" FlipX="0" FlipY="0" SwapXY="0">'
         + "".join(
             f'<Tile FieldX="{column}" FieldY="{row}" PosX="{column * 1e-5}" '
             f'PosY="{row * 1e-5}" PosZ="0"/>'
-            for row in range(rows)
-            for column in range(columns)
+            for column, row in sorted(
+                cells, key=lambda cell: (cell[1], cell[0])
+            )
         )
         + "</Attachment>"
     )
@@ -131,15 +133,17 @@ def mosaic_lif(
     depths: int = 1,
     channels: int = 1,
     bad_frames: bool = False,
+    cells: tuple[tuple[int, int], ...] | None = None,
 ) -> Path:
-    """Tile metadata is row-major; photon stages follow a snake path."""
-    cells = [
-        (column, row)
-        for row in range(rows)
-        for column in (
-            range(columns) if row % 2 == 0 else reversed(range(columns))
+    """Use row-major tile metadata and a configurable stage path."""
+    if cells is None:
+        cells = tuple(
+            (column, row)
+            for row in range(rows)
+            for column in (
+                range(columns) if row % 2 == 0 else reversed(range(columns))
+            )
         )
-    ]
     count = len(cells)
     photons, lines, frames, intensity = _photon_data(
         count, times, depths, channels
@@ -150,7 +154,7 @@ def mosaic_lif(
             + frames[16:]
         )
     raw = _raw_metadata(cells, times, depths, channels)
-    image = _image_metadata(columns, rows, count, channels, depths, times)
+    image = _image_metadata(cells, channels, depths, times)
     optics = (
         '<ATLConfocalSettingDefinition IsEnabledForScanning="1">'
         + "".join(

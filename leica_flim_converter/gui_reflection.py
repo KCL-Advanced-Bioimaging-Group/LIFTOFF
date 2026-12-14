@@ -170,13 +170,13 @@ class ReflectionMarkers(QObject):
     def graph_key(
         self, panel: dict | None, bins: int, index: int = 0
     ) -> GraphKey:
-        """Keep annotations specific to a graph and its native bins."""
+        """Identify the graph and its shared bin axis, if present."""
         if panel is None:
             return ("single", None, bins)
         return (
             str(panel.get("mosaic_pair_key") or f"graph:{index}"),
             None,
-            bins,
+            panel.get("mosaic_arrival_bins") or bins,
         )
 
     def auto_detect(self) -> None:

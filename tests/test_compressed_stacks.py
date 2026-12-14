@@ -2,6 +2,7 @@
 
 import json
 import struct
+from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from leica_flim_converter.catalog import scan_lif
 from leica_flim_converter.export_inspection import inspect_ptu, read_ics
 from leica_flim_converter.histogram import decode_histogram_cube
 from leica_flim_converter.ics_export import IcsExportOptions, export_ics_blocks
+from leica_flim_converter.mosaic import MosaicLayout, TilePosition
+from leica_flim_converter.mosaic_views import tile_view
 from leica_flim_converter.native_decoder import decode_histogram_plane
 from leica_flim_converter.ptu_export import PtuExportOptions, export_ptu_blocks
 from tests.compressed_stack_fixture import (
@@ -64,6 +67,60 @@ def test_compressed_stack_layout(tmp_path, order, explicit, recorded):
         np.testing.assert_array_equal(python.counts, expected)
         with pytest.raises(IndexError):
             dataset.plane_row_range(recorded)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_compressed_tile_overview_uses_disjoint_plane_ranges(
+    tmp_path, explicit
+):
+    """Sum each stage's own interleaved planes in preview and export."""
+    spec = StackSpec(recorded=6, explicit=explicit)
+    source = scan_lif(compressed_stack_lif(tmp_path / "stack.lif", spec))[0]
+    layout = MosaicLayout(
+        2,
+        1,
+        (TilePosition(0, 0, 0, 0, 0, 0, 0), TilePosition(1, 0, 1, 0, 1, 0, 0)),
+    )
+    dataset = replace(
+        source,
+        mosaic=layout,
+        stage_count=2,
+        stage_stride=1,
+        t_count=3,
+        t_stride=2,
+        z_count=1,
+        z_stride=0,
+    )
+    for stage in range(2):
+        view = tile_view(dataset, stage)
+        planes = range(stage, 6, 2)
+        expected = np.sum(
+            [expected_stack_cube(spec, i, 0, 7) for i in planes], axis=0
+        )
+        for prefer_native in (True, False):
+            cube = decode_histogram_cube(
+                view, bins=20, prefer_native=prefer_native
+            )
+            np.testing.assert_array_equal(cube.counts, expected)
+            assert cube.events == int(expected.sum())
+            assert cube.decoded_rows == 3 * dataset.rows_per_plane
+            assert cube.source_dataset_key == view.key
+            assert cube.linear_plane is None
+        outputs = export_ics_blocks(
+            [view],
+            tmp_path / str(stage),
+            IcsExportOptions(bins=None, dimension_mode="integrate"),
+        )
+        assert len(outputs) == 1
+        output = outputs[0]
+        assert output["status"] == "exported", output
+        native_counts = np.sum(
+            [expected_stack_cube(spec, i, 0, 7, bins=10) for i in planes],
+            axis=0,
+        )
+        np.testing.assert_array_equal(
+            read_ics(Path(output["path"])).counts, native_counts
+        )
 
 
 @pytest.mark.parametrize("mask", [7, 3, 1])

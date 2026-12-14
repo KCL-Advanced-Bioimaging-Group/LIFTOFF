@@ -8,6 +8,8 @@ import struct
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 
+import numpy as np
+
 import lif_flim_forensics as lif
 
 from .catalog_detectors import (
@@ -17,25 +19,36 @@ from .catalog_detectors import (
 )
 from .catalog_timing import read_timing
 from .dataset import DatasetInfo
+from .linked_intensity import validated_intensity_starts
 from .spatial_metadata import (
     RAW_ORIENTATION_FIELDS,
     RecordedOrientation,
     raw_image_orientation,
     voxel_calibration,
 )
+from .timing import recorded_timing
 
 
 def _frame_ranges(
-    data: mmap.mmap, block: lif.MemoryBlock | None, count: int, rows: int
+    data: mmap.mmap,
+    block: lif.MemoryBlock | None,
+    count: int,
+    rows: int,
+    *,
+    allow_prefix: bool,
 ) -> tuple[tuple[int, int], ...]:
-    if block is None or block.declared_size < 16 + count * 8:
+    if block is None or block.declared_size < 16:
         raise ValueError("Missing or truncated sequence FrameOffsets table")
     version, found = struct.unpack_from("<2Q", data, block.data_start)
-    if version != 1 or found != count:
+    if version != 1:
+        raise ValueError(f"Unsupported LMSRAW FrameOffsets version {version}")
+    if not 0 < found <= count or (found != count and not allow_prefix):
         raise ValueError(
-            f"Sequence frame index: expected {count} entries, found {found}"
+            f"Damaged FrameOffsets: expected {count} entries, found {found}"
         )
-    ends = struct.unpack_from(f"<{count}Q", data, block.data_start + 16)
+    if block.declared_size < 16 + found * 8:
+        raise ValueError("Truncated sequence FrameOffsets table")
+    ends = struct.unpack_from(f"<{found}Q", data, block.data_start + 16)
     starts = (0,) + ends[:-1]
     if ends[-1] != rows or any(
         end <= start for start, end in zip(starts, ends, strict=True)
@@ -52,7 +65,7 @@ def _sequence_slots(
     dataset: DatasetInfo, order: tuple[str, ...], mode: str, ordinal: int
 ) -> tuple[int, ...]:
     if mode not in ("SequentialFrame", "SequentialStack"):
-        raise ValueError(f"Unsupported sequence storage order: {mode}")
+        raise ValueError(f"Unsupported sequence storage order {mode!r}")
     axes = [
         "Q" if axis == "C" else axis
         for axis in order
@@ -128,7 +141,10 @@ def _row_model(
     if dataset.line_repetitions == 1 and all(
         length <= base for length in lengths
     ):
-        return "frame-repeat-rows", "partial indexed sequence"
+        status = "partial indexed sequence"
+        if any(length % dataset.height for length in lengths):
+            status += " (incomplete frame pass)"
+        return "frame-repeat-rows", status
     raise ValueError(
         f"Sequence {dataset.sequence_index + 1} row-count mismatch: "
         f"{lengths}; "
@@ -165,14 +181,21 @@ def attach_detector_metadata(
                 ),
             )
         return dataset
+    fallback = recorded_timing(dataset)
     sequences = raw.findall("Sequence/SequenceItem")
     if not 0 <= dataset.sequence_index < len(sequences):
         timing = read_timing(
-            raw, ET.Element("SequenceItem"), ET.Element("Detectors"), context
+            raw,
+            ET.Element("SequenceItem"),
+            ET.Element("Detectors"),
+            context,
+            fallback,
         )
         return replace(
             dataset,
             acquisition_timing=timing,
+            clock_period_s=timing.clock.value,
+            laser_frequency_hz=timing.laser_frequency.value,
             recorded_orientation=raw_image_orientation(raw, dataset),
         )
     sequence = sequences[dataset.sequence_index]
@@ -188,12 +211,18 @@ def attach_detector_metadata(
         return replace(
             dataset,
             acquisition_timing=read_timing(
-                raw, sequence, ET.Element("Detectors"), context
+                raw,
+                sequence,
+                ET.Element("Detectors"),
+                context,
+                fallback,
             ),
+            clock_period_s=None,
+            laser_frequency_hz=None,
             repetition_storage_model="unresolved",
             dimension_status="Sequence detector route is unavailable",
         )
-    timing = read_timing(raw, sequence, detector, context)
+    timing = read_timing(raw, sequence, detector, context, fallback)
     scoped = replace(
         dataset,
         acquisition_timing=timing,
@@ -205,13 +234,26 @@ def attach_detector_metadata(
     scoped = replace(
         scoped, recorded_orientation=raw_image_orientation(raw, scoped)
     )
+    if scoped.spatial_sources:
+        spatial = tuple(
+            specific
+            if specific["source"].split("/", 1)[0]
+            in ("Detector", "SequenceItem")
+            else current
+            for current, specific in zip(
+                scoped.spatial_sources,
+                _voxel_sources(detector, sequence, raw),
+                strict=True,
+            )
+        )
+        scoped = replace(
+            scoped,
+            spatial_sources=spatial,
+            pixel_size_x_m=spatial[0]["spacingMetres"],
+            pixel_size_y_m=spatial[1]["spacingMetres"],
+        )
     if dataset.sequence_count <= 1:
         return scoped
-    spatial = (
-        _voxel_sources(detector, sequence, raw)
-        if dataset.storage_format == "lmsraw"
-        else dataset.spatial_sources
-    )
     return replace(
         scoped,
         line_repetitions=max(
@@ -220,18 +262,38 @@ def attach_detector_metadata(
         frame_repetitions=max(
             1, int(sequence.findtext("FrameRepetitions", "1"))
         ),
-        pixel_size_x_m=(
-            spatial[0]["spacingMetres"]
-            if dataset.storage_format == "lmsraw"
-            else dataset.pixel_size_x_m
-        ),
-        pixel_size_y_m=(
-            spatial[1]["spacingMetres"]
-            if dataset.storage_format == "lmsraw"
-            else dataset.pixel_size_y_m
-        ),
-        spatial_sources=spatial,
     )
+
+
+def _check_reference_prefix(
+    dataset: DatasetInfo,
+    data: mmap.mmap,
+    intensity: lif.MemoryBlock | None,
+    context: str,
+    recorded: int,
+) -> None:
+    """Corroborate absent trailing slots with owned intensity planes."""
+    if intensity is None or dataset.intensity_start is None:
+        raise ValueError("Short FrameOffsets lacks linked intensity")
+    try:
+        starts = validated_intensity_starts(dataset, intensity, context)
+        for index, start in enumerate(starts[recorded - 1 :], recorded - 1):
+            values = np.frombuffer(
+                data,
+                dtype="<f4",
+                count=dataset.width * dataset.height,
+                offset=start,
+            )
+            if (
+                not np.all(np.isfinite(values))
+                or np.any(values < 0)
+                or bool(np.any(values)) != (index == recorded - 1)
+            ):
+                raise ValueError(
+                    "linked intensity differs from indexed planes"
+                )
+    except (KeyError, ValueError, OverflowError) as error:
+        raise ValueError(f"Unverified short FrameOffsets: {error}") from error
 
 
 def attach_sequence_layout(
@@ -240,6 +302,8 @@ def attach_sequence_layout(
     order: tuple[str, ...],
     data: mmap.mmap,
     frames: lif.MemoryBlock | None,
+    intensity: lif.MemoryBlock | None,
+    intensity_context: str,
 ) -> DatasetInfo:
     """Bind calibration and indexed LMSRAW intervals to a detector."""
     scoped = attach_detector_metadata(dataset, context)
@@ -251,20 +315,50 @@ def attach_sequence_layout(
     ):
         return scoped
     try:
+        slot_count = dataset.sequence_count * dataset.plane_count
+        allow_prefix = (
+            scoped.detector_data_type == "RisingEdge"
+            and scoped.stage_count == 1
+            and scoped.line_repetitions == 1
+            and raw.findtext("FrameRepetitionsMarked", "").strip().lower()
+            in ("true", "1")
+        )
         indexed = _frame_ranges(
             data,
             frames,
-            dataset.sequence_count * dataset.plane_count,
+            slot_count,
             dataset.decoded_rows,
+            allow_prefix=allow_prefix,
         )
+        if len(indexed) < slot_count and any(
+            length % scoped.height for _, length in indexed[:-1]
+        ):
+            raise ValueError(
+                "Short FrameOffsets has an incomplete nonterminal pass"
+            )
         slots = _sequence_slots(
             scoped,
             order,
             raw.findtext("SequentialMode", ""),
             sequence_indices(context).index(dataset.sequence_index),
         )
-        ranges = tuple(indexed[slot] for slot in slots)
+        recorded = sum(slot < len(indexed) for slot in slots)
+        if not recorded or any(
+            slot >= len(indexed) for slot in slots[:recorded]
+        ):
+            raise ValueError(
+                "Short FrameOffsets lacks a contiguous recorded sequence"
+            )
+        ranges = tuple(indexed[slot] for slot in slots[:recorded])
         model, status = _row_model(scoped, ranges)
+        if recorded < dataset.plane_count:
+            _check_reference_prefix(
+                scoped, data, intensity, intensity_context, recorded
+            )
+            scoped = replace(
+                scoped, recorded_plane_count=recorded, frame_count=recorded
+            )
+            status += f" | {recorded} of {dataset.plane_count} planes recorded"
         return replace(
             scoped,
             plane_row_ranges=ranges,

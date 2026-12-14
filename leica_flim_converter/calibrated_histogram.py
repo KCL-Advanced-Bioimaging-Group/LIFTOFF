@@ -11,20 +11,18 @@ from .dataset import DatasetInfo
 from .event_flags import marker_labels, normalize_selection, selection_name
 from .histogram_core import HistogramCube, align_cube_to_linked_intensity
 from .photon_stream import _compressed_rows, iter_lmsraw_vectors
-from .timing import TimeGrid
+from .timing import MAX_NATIVE_BINS, TimeGrid
 
 
 def decode_calibrated(
     dataset: DatasetInfo,
-    grid: TimeGrid,
+    grid: TimeGrid | None,
     linear_plane: int | None,
     event_flag_mask: int,
     progress: Callable[[str], None],
     cancelled: Callable[[], bool],
 ) -> HistogramCube:
-    """Share selection with PTU while assigning physical, half-open
-    bins.
-    """
+    """Assign physical bins or preview exact encoded arrivals."""
     started = perf_counter()
     mode = normalize_selection(event_flag_mask, dataset.storage_format)
     if dataset.repetition_storage_model == "unresolved":
@@ -38,16 +36,39 @@ def decode_calibrated(
     planes = (
         range(dataset.plane_count) if linear_plane is None else [linear_plane]
     )
-    counts = np.zeros((grid.bins, dataset.height, dataset.width), np.uint32)
+    if grid is None and dataset.storage_format != "compressed":
+        raise ValueError(
+            "An encoded-index preview requires a compressed stream"
+        )
+    bins_used = grid.bins if grid is not None else 1
+    counts = np.zeros((bins_used, dataset.height, dataset.width), np.uint32)
     events = excluded = rows = 0
 
     def consume(line, x, arrivals, first):
-        nonlocal events, excluded, rows
+        nonlocal bins_used, counts, events, excluded, rows
         rows += 1
-        destinations = grid.indices(arrivals)
-        inside = (destinations >= 0) & (destinations < grid.bins)
-        excluded += int(np.count_nonzero(~inside))
-        x, destinations = x[inside], destinations[inside]
+        destinations = arrivals
+        if grid is not None:
+            destinations = grid.indices(arrivals)
+            inside = (destinations >= 0) & (destinations < grid.bins)
+            excluded += int(np.count_nonzero(~inside))
+            x, destinations = x[inside], destinations[inside]
+        else:
+            bins_used = max(bins_used, int(arrivals.max(initial=0)) + 1)
+            if bins_used > MAX_NATIVE_BINS:
+                raise ValueError(
+                    f"Arrivals exceed the {MAX_NATIVE_BINS}-bin preview range"
+                )
+            if bins_used > counts.shape[0]:
+                capacity = min(
+                    MAX_NATIVE_BINS, max(bins_used, 2 * counts.shape[0])
+                )
+                expanded = np.zeros(
+                    (capacity, dataset.height, dataset.width),
+                    dtype=counts.dtype,
+                )
+                expanded[: counts.shape[0]] = counts
+                counts = expanded
         events += int(x.size)
         y = dataset.encoded_row_to_y(line, first)
         indices, increments = np.unique(
@@ -62,8 +83,7 @@ def decode_calibrated(
         counts[time_bins, y, pixels] = combined.astype(np.uint32)
         if rows % 256 == 0:
             progress(
-                f"Calibrated histogram: {rows} rows; "
-                f"{excluded} photons outside window"
+                f"Histogram: {rows} rows; {excluded} photons outside window"
             )
 
     for plane in planes:
@@ -83,12 +103,14 @@ def decode_calibrated(
                 dataset, first, length, compressed, progress, cancelled, mode
             )
     cube = HistogramCube(
-        counts=counts,
+        counts=counts[:bins_used],
         events=events,
         overflow_events=excluded,
-        period_bins=grid.bins,
+        period_bins=bins_used,
         decoded_rows=rows,
-        backend="calibrated-stream",
+        backend="calibrated-stream"
+        if grid is not None
+        else "arrival-index-stream",
         elapsed_seconds=perf_counter() - started,
         output_bits=32,
         event_flag_mask=mode,
@@ -100,6 +122,7 @@ def decode_calibrated(
         source_dataset_key=dataset.key,
         linear_plane=linear_plane,
         time_grid=grid,
+        arrival_index_only=grid is None,
     )
     progress(
         f"Histogram complete: {events} photons; "

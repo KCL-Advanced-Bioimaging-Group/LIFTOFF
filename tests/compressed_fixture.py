@@ -136,7 +136,9 @@ def _optics() -> str:
     )
 
 
-def mixed_compressed_lif(path: Path, route: int = 1) -> Path:
+def mixed_compressed_lif(
+    path: Path, route: int = 1, *, first_row_suffix: bytes = b""
+) -> Path:
     """Store two sequences' photons together in each compressed row."""
     rows = []
     for y in range(2):
@@ -149,6 +151,7 @@ def mixed_compressed_lif(path: Path, route: int = 1) -> Path:
                     row.extend((marker | detector, arrival))
             row.append(0x81)
         rows.append(bytes(row))
+    rows[0] += first_row_suffix
     compressed = _container(rows)
     intensities = np.array(
         [

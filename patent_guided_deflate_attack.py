@@ -152,7 +152,12 @@ class DeflateError(Exception):
 class BitReader:
     """Represent bit reader."""
 
-    def __init__(self, data: bytes, bitpos: int = 0, limit: int | None = None):
+    def __init__(
+        self,
+        data: bytes | memoryview,
+        bitpos: int = 0,
+        limit: int | None = None,
+    ):
         self.data = data
         self.pos = bitpos
         self.limit = (
@@ -403,7 +408,7 @@ def parse_deflate(
     }
 
 
-def load_container_bytes(data: bytes):
+def load_container_bytes(data: bytes | memoryview):
     """Parse an extracted Leica FLIM Compressed MemBlock from memory."""
     header = struct.unpack_from("<8Q", data, 0)
     stream_start = int(header[1])
@@ -455,7 +460,7 @@ def _descriptor_header(
 
 def _descriptor_row(
     reader: BitReader,
-    stream: bytes,
+    stream: bytes | memoryview,
     bit_length: int,
     literal_table,
     line_number: int,
@@ -493,7 +498,7 @@ def _descriptor_row(
 
 
 def decode_descriptor_rows(
-    stream: bytes,
+    stream: bytes | memoryview,
     lengths: np.ndarray,
     flags: np.ndarray,
     row_callback=None,

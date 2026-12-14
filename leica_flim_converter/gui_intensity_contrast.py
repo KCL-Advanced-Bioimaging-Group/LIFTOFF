@@ -9,7 +9,11 @@ from PySide6.QtWidgets import QMenu, QSizePolicy, QVBoxLayout, QWidget
 
 from .gui_buttons import TextButton
 from .gui_helpers import _compose_channel_images_2
-from .gui_intensity_levels import IntensityDistribution, render_intensity
+from .gui_intensity_levels import (
+    DEFAULT_INTENSITY_PERCENTILES,
+    IntensityDistribution,
+    render_intensity,
+)
 from .gui_models import connect_signal
 
 _PLOT_LEFT_MARGIN = 28
@@ -31,7 +35,7 @@ class IntensityContrast(QWidget):
         self.intensities: list[np.ndarray] = []
         self.panels: list[dict] | None = None
         self.frequencies = np.zeros(256, dtype=np.int64)
-        self.levels = [(0.0, 99.8)]
+        self.levels = [DEFAULT_INTENSITY_PERCENTILES]
         self.groups: list[list[int]] = []
         self.distributions: list[IntensityDistribution] = []
         self.active_index = 0
@@ -82,7 +86,7 @@ class IntensityContrast(QWidget):
             else np.array([], dtype=np.int64)
         )
         if reset or len(self.levels) != len(self.groups):
-            self.levels = [(0.0, 99.8) for _group in self.groups]
+            self.levels = [DEFAULT_INTENSITY_PERCENTILES for _ in self.groups]
             self.active_index = 0
         if reset:
             self.generation += 1
@@ -149,10 +153,7 @@ class IntensityContrast(QWidget):
                 for position, items in enumerate(self.groups)
                 if index in items
             )
-            distribution = self.distributions[group]
-            low, high = (
-                distribution.quantile(value) for value in self.levels[group]
-            )
+            low, high = self.distributions[group].limits(self.levels[group])
             rendered.append(render_intensity(source, low, high))
         if self.panels is None:
             self.canvas.image = rendered[0]
@@ -161,7 +162,9 @@ class IntensityContrast(QWidget):
                 {**panel, "image": image}
                 for panel, image in zip(self.panels, rendered, strict=True)
             ]
-            self.canvas.image = _compose_channel_images_2(panels)
+            self.canvas.image = _compose_channel_images_2(
+                panels, self.canvas.mosaic_slots
+            )
         self.canvas.update()
         self.update()
 
@@ -328,5 +331,5 @@ class IntensityContrast(QWidget):
 
     def reset_levels(self) -> None:
         """Restore the default percentile boundaries for this image."""
-        self.levels[self.active_index] = (0.0, 99.8)
+        self.levels[self.active_index] = DEFAULT_INTENSITY_PERCENTILES
         self.render_image()

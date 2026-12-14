@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +23,7 @@ from .export_companions import (
     write_companions,
 )
 from .header_metadata import ptu_header_mappings
+from .histogram_core import HistogramCube, align_cube_to_linked_intensity
 from .ics import proposed_ics_filenames, sanitize_ics_basename
 from .photon_selection import (
     dataset_selection_metadata,
@@ -37,7 +38,7 @@ from .ptu import GenericT3Writer, VectorEvents, build_header
 from .raster_timing import raster_timing
 from .reflection_export import ReflectionWindow, reflection_window
 from .spatial_metadata import source_metadata, spatial_calibration
-from .timing import recorded_timing, require_calibration
+from .timing import recorded_timing, require_calibration, time_grid
 from .version import application_metadata
 
 BatchProgress = Callable[[str, float, float], None]
@@ -127,6 +128,63 @@ class _RasterLineBuffer:
     microtime_chunks: list[np.ndarray] = field(default_factory=list)
     reflection: ReflectionWindow | None = None
     reflection_excluded: int = 0
+    display_projection: np.ndarray | None = field(init=False, default=None)
+    display_bins: int = field(init=False, default=0)
+
+    def __post_init__(self) -> None:
+        """Collect a display projection when inference is possible."""
+        if (
+            self.dataset.recorded_orientation is not None
+            or self.dataset.intensity_start is None
+        ):
+            return
+        try:
+            self.display_bins = time_grid(self.dataset, None).bins
+        except ValueError:
+            return
+        self.display_projection = np.zeros(
+            (self.dataset.height, self.dataset.width), dtype=np.uint32
+        )
+
+    def _capture_display_row(
+        self, x: np.ndarray, microtime: np.ndarray
+    ) -> None:
+        projection = self.display_projection
+        if projection is None:
+            return
+        assert self.current_key is not None
+        y = self.current_key[1]
+        inside = (microtime >= 0) & (microtime < self.display_bins)
+        row = np.bincount(x[inside], minlength=self.dataset.width)
+        counts = projection[y].astype(np.uint64) + row.astype(np.uint64)
+        if np.any(counts > np.iinfo(np.uint32).max):
+            self.display_projection = None
+        else:
+            projection[y] = counts
+
+    def display_alignment(self, linear_plane: int) -> dict:
+        """Describe how encoded coordinates map to the display."""
+        recorded = self.dataset.recorded_orientation
+        transform = recorded.transform if recorded is not None else None
+        source = "RawData orientation flags" if recorded is not None else None
+        warning = recorded.issue if recorded is not None else None
+        if self.display_projection is not None:
+            projection = HistogramCube(
+                self.display_projection[None], 0, 0, 1, 0
+            )
+            aligned = align_cube_to_linked_intensity(
+                projection, self.dataset, linear_plane
+            )
+            transform = aligned.spatial_transform
+            source = aligned.spatial_orientation_source
+            warning = aligned.spatial_orientation_warning
+        return {
+            "pixelCoordinates": "encoded Leica raster",
+            "transformApplied": "identity",
+            "displayTransform": transform,
+            "orientationSource": source,
+            "warning": warning,
+        }
 
     def flush(self) -> None:
         """Emit one accumulated line with its frame and line markers."""
@@ -172,6 +230,9 @@ class _RasterLineBuffer:
     def consume(self, line: int, events: list[tuple[int, int, int]]) -> None:
         """Append a compressed row to its logical line."""
         self._advance(line)
+        if self.display_projection is not None and events:
+            x, microtime, _ = np.asarray(events, dtype=np.int64).T
+            self._capture_display_row(x, microtime)
         if self.reflection is not None:
             kept = [
                 event
@@ -191,6 +252,7 @@ class _RasterLineBuffer:
         objects.
         """
         self._advance(line)
+        self._capture_display_row(x, microtime)
         if self.reflection is not None:
             excluded = self.reflection.excludes(microtime)
             self.reflection_excluded += int(np.count_nonzero(excluded))
@@ -340,6 +402,12 @@ def write_dataset_ptu(
     options.validate()
     if dataset.repetition_storage_model == "unresolved":
         raise RuntimeError(dataset.dimension_status)
+    options = replace(
+        options,
+        event_flag_mask=normalize_selection(
+            options.event_flag_mask, dataset.storage_format
+        ),
+    )
     if dataset.storage_format == "lmsraw":
         return fast_lmsraw_writer(
             dataset,
@@ -503,6 +571,7 @@ def _export_ptu_dataset(
                 "opticalMetadata": dataset.optical_metadata,
                 "acquisitionMetadata": export["acquisitionMetadata"],
                 "spatialCalibration": spatial_calibration(dataset),
+                "spatialAlignment": export.pop("spatialAlignment"),
                 "sourceMetadata": source_metadata(dataset),
                 "timing": recorded_timing(dataset).metadata(),
                 "mosaic": dataset.mosaic_metadata(plane),
@@ -738,6 +807,7 @@ def _filtered_ptu_metadata(
         else {"enabled": False}
     )
     metadata["excludedReflectionPhotons"] = buffer.reflection_excluded
+    metadata["spatialAlignment"] = buffer.display_alignment(linear_plane)
     metadata["selectedPhotons"] = (
         writer.stats.photons + buffer.reflection_excluded
     )

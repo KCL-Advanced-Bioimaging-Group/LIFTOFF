@@ -5,7 +5,9 @@ from __future__ import annotations
 import mmap
 import re
 import struct
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
+from math import prod
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +15,27 @@ from PIL import Image
 
 import lif_flim_forensics as lif
 
-from .catalog_detectors import acquisition_context
 from .catalog_detectors import raw_channels as _raw_channels
+from .catalog_detectors import (
+    raw_sequence_root,
+    sequence_indices,
+)
+from .catalog_dimensions import (
+    DimensionInfo,
+    block_dimensions,
+    raw_dimensions,
+    reference_dimensions,
+)
 from .catalog_mosaic import attach_mosaic
 from .catalog_sequences import attach_detector_metadata, attach_sequence_layout
-from .compressed_index import compressed_index_error
+from .catalog_structure import (
+    ElementScope,
+    companion_reference,
+    element_fragment,
+    parse_element,
+)
+from .catalog_timing import local_timing
+from .compressed_index import compressed_index_error, has_compressed_signature
 from .data_types import RawChannel
 from .dataset import DatasetInfo
 from .intensity_preview import (
@@ -27,7 +45,13 @@ from .intensity_preview import (
 )
 from .linked_intensity import scope_intensity
 from .partial_compressed import attach_recorded_prefix
-from .spatial_metadata import dimension_calibration, voxel_calibration
+from .raw_container import (
+    LMSRAW_DETECTOR_TYPES,
+    line_header_error,
+    raw_format_error,
+    validated_line_ends,
+)
+from .timing import AcquisitionTiming
 
 
 def _last_text(pattern: str, context: str) -> str | None:
@@ -94,10 +118,10 @@ def _resolve_repetition_model(
 
 
 def _preview(image: np.ndarray, size: int = 180) -> Image.Image:
-    values = image.astype(np.float64)
+    values = image.astype(np.float64, copy=False)
     nonzero = values[values > 0]
     if nonzero.size:
-        low, high = np.percentile(nonzero, (1, 99.8))
+        low, high = np.percentile(nonzero, (1, 99.8), overwrite_input=True)
     else:
         low, high = (0.0, 1.0)
     scaled = np.clip(
@@ -108,45 +132,28 @@ def _preview(image: np.ndarray, size: int = 180) -> Image.Image:
     return result
 
 
-def _element_context(xml: str, memory_id: str) -> str:
-    """Return the direct element body ending at a memory declaration."""
-    memory_index = xml.find(f'MemoryBlockID="{memory_id}"')
-    if memory_index < 0:
-        return ""
-    start = xml.rfind("<Element ", 0, memory_index)
-    return xml[start:memory_index] if start >= 0 else ""
-
-
-def _raw_dimensions(context: str) -> tuple[dict[str, int], tuple[str, ...]]:
-    raw_end = context.find("</RawData>")
-    raw = context[:raw_end] if raw_end >= 0 else context
-    values: dict[str, int] = {}
-    order = []
-    for match in re.finditer(
-        (
-            "<Dimension><DimensionIdentifier>([^<]+)</DimensionIdentif"
-            "ier><Size>(\\d+)</Size></Dimension>"
-        ),
-        raw,
-    ):
-        axis, size = (match.group(1), int(match.group(2)))
-        values[axis] = size
-        if size > 1:
-            order.append(axis)
-    return (values, tuple(order))
-
-
 def _parse_offset_table(
     data: mmap.mmap, block: lif.MemoryBlock | None, payload_size: int
-) -> tuple[int, tuple[int, ...]]:
-    if block is None or block.declared_size < 40:
-        return (0, ())
-    version, count, described_size, _a, _b = struct.unpack_from(
+) -> tuple[int, tuple[int, int]]:
+    if block is None:
+        raise ValueError("Missing linked LMSRAW LineOffsets table")
+    if block.declared_size < 40:
+        raise ValueError("Damaged LMSRAW LineOffsets header: truncated")
+    version, count, described_size, a, b = struct.unpack_from(
         "<5Q", data, block.data_start
     )
-    if version != 1 or count <= 0 or described_size != payload_size:
-        return (0, ())
-    return (int(count), ())
+    if version != 1:
+        raise ValueError(f"Unsupported LMSRAW LineOffsets version {version}")
+    if count <= 0 or described_size != payload_size:
+        raise ValueError(
+            f"Damaged LMSRAW LineOffsets header: row count {count}, "
+            f"payload size {described_size}; expected {payload_size} bytes"
+        )
+    if 40 + count * 16 > block.declared_size:
+        raise ValueError(
+            f"Damaged LMSRAW LineOffsets table: {count} rows do not fit"
+        )
+    return count, (a, b)
 
 
 def _parse_frame_row_starts(
@@ -161,7 +168,14 @@ def _parse_frame_row_starts(
     if version != 1 or count != plane_count:
         return ()
     ends = struct.unpack_from(f"<{plane_count}Q", data, block.data_start + 16)
-    if not ends or ends[-1] != decoded_rows:
+    if (
+        not ends
+        or ends[-1] != decoded_rows
+        or ends[0] <= 0
+        or any(
+            left >= right for left, right in zip(ends, ends[1:], strict=False)
+        )
+    ):
         return ()
     return (0,) + tuple(int(value) for value in ends[:-1])
 
@@ -173,10 +187,16 @@ class _CatalogueIndex:
     source: Path
     data: mmap.mmap
     xml: str
-    element_paths: dict[str, tuple[str, ...]]
+    scopes: dict[str, ElementScope]
+    formats: dict[str, str]
     intensities: list[lif.MemoryBlock]
     line_offset_blocks: list[lif.MemoryBlock]
     frame_offset_blocks: list[lif.MemoryBlock]
+
+    def context(self, block: lif.MemoryBlock) -> str:
+        """Return metadata belonging to this exact binary record."""
+        scope = self.scopes.get(block.memory_id)
+        return scope.context(self.xml) if scope is not None else ""
 
 
 @dataclass(frozen=True)
@@ -186,42 +206,15 @@ class _BlockTiming:
     """
 
     element_context: str
-    timing_context: str
+    element: ET.Element
     storage_format: str
-    clock_period: float | None
-    laser_frequency: float | None
-    metadata: dict
     path_names: tuple[str, ...]
     acquisition: str
     series: str | None
     time_index: str | None
     z_index: str | None
-
-
-@dataclass
-class _DimensionInfo:
-    """Spatial calibration and Leica's native T/Z dimension order."""
-
-    dimensions_by_id: dict[int, dict] = field(default_factory=dict)
-    raw_dimension_values: dict[str, int] = field(default_factory=dict)
-    raw_order: tuple[str, ...] = ()
-    width: int = 512
-    height: int = 512
-    z_count: int = 1
-    t_count: int = 1
-    stage_count: int = 1
-    pixel_x: float | None = None
-    pixel_y: float | None = None
-    spatial_sources: tuple[dict, ...] = ()
-    z_stride: int = 0
-    t_stride: int = 0
-    stage_stride: int = 0
-    dimension_order: tuple[str, ...] = ()
-
-    @property
-    def plane_count(self) -> int:
-        """Count independent T/Z/stage planes."""
-        return self.z_count * self.t_count * self.stage_count
+    acquisition_xml: str | None
+    calibration: AcquisitionTiming
 
 
 @dataclass
@@ -236,12 +229,14 @@ class _BlockLayout:
     frame_repetitions: int = 1
     line_repetitions: int = 1
     line_offsets: lif.MemoryBlock | None = None
+    line_offset_flags: tuple[int, int] = (0, 0)
     frame_offsets: lif.MemoryBlock | None = None
     plane_row_starts: tuple[int, ...] = ()
     decoded_rows: int = 0
     encoded_bytes: int = 0
     repetition_model: str = "unresolved"
     dimension_status: str = "empty"
+    index_issue: str | None = None
     frame_count: int = 0
     default_channel: str | None = None
     default_detector: str | None = None
@@ -255,211 +250,86 @@ class _BlockLayout:
 def _block_timing(
     index: _CatalogueIndex, block: lif.MemoryBlock
 ) -> _BlockTiming:
-    """Read the direct raw context or preceding compressed timing
-    context.
-    """
-    memory_index = index.xml.find(f'MemoryBlockID="{block.memory_id}"')
-    timing_context = index.xml[max(0, memory_index - 250000) : memory_index]
-    element_context = _element_context(index.xml, block.memory_id)
-    storage_format = (
-        "lmsraw"
-        if "<Format>LMSRAW</Format>" in element_context
-        else "compressed"
-    )
-    timing_source = (
-        element_context if storage_format == "lmsraw" else timing_context
-    )
-    clock_values = re.findall(
-        "<ClockPeriod>([^<]+)</ClockPeriod>", timing_source
-    )
-    laser_values = re.findall(
-        "<LaserPulseFrequency>([^<]+)</LaserPulseFrequency>", timing_source
-    )
-    clock_period = float(clock_values[-1]) if clock_values else None
-    laser_frequency = float(laser_values[-1]) if laser_values else None
-    metadata = lif.block_metadata(index.xml, block.memory_id)
-    path_names = index.element_paths.get(block.memory_id, ())
-    meaningful_path = tuple(
-        name
-        for name in path_names
-        if name not in ("Project", "FLIM Compressed", "FLIM")
-    )
-    acquisition = meaningful_path[-1] if meaningful_path else index.source.stem
-    series = meaningful_path[-2] if len(meaningful_path) > 1 else None
-    time_index = _last_text("<TimeIndex>([^<]+)</TimeIndex>", timing_context)
-    z_index = _last_text("<ZIndex>([^<]+)</ZIndex>", timing_context)
-    return _BlockTiming(
-        element_context,
-        timing_context,
-        storage_format,
-        clock_period,
-        laser_frequency,
-        metadata,
-        path_names,
-        acquisition,
-        series,
-        time_index,
-        z_index,
-    )
-
-
-def _block_dimensions(timing: _BlockTiming) -> _DimensionInfo:
-    """Preserve spatial calibration, dimension records and plane
-    strides.
-    """
-    dimensions = _DimensionInfo()
-    dimensions.dimensions_by_id = {}
-    dimensions.raw_dimension_values = {}
-    dimensions.raw_order = ()
-    if timing.storage_format == "lmsraw":
-        dimensions.raw_dimension_values, dimensions.raw_order = (
-            _raw_dimensions(timing.element_context)
+    scope = index.scopes[block.memory_id]
+    context = index.context(block)
+    owners = [
+        (name, start)
+        for name, start in zip(
+            scope.path[:-1], scope.ancestry[:-1], strict=True
         )
-        dimensions.width = dimensions.raw_dimension_values.get("X", 512)
-        dimensions.height = dimensions.raw_dimension_values.get("Y", 512)
-        dimensions.z_count = max(
-            1, dimensions.raw_dimension_values.get("Z", 1)
-        )
-        dimensions.t_count = max(
-            1, dimensions.raw_dimension_values.get("T", 1)
-        )
-        dimensions.stage_count = max(
-            1, dimensions.raw_dimension_values.get("S", 1)
-        )
-        dimensions.spatial_sources = tuple(
-            voxel_calibration(
-                axis,
-                _last_text(
-                    f"<VoxelSize{axis.upper()}>([^<]+)"
-                    f"</VoxelSize{axis.upper()}>",
-                    timing.element_context,
-                ),
-                "RawData",
-            )
-            for axis in ("x", "y", "z")
-        )
-        dimensions.pixel_x = dimensions.spatial_sources[0]["spacingMetres"]
-        dimensions.pixel_y = dimensions.spatial_sources[1]["spacingMetres"]
-        axis_stride = 1
-        dimensions.z_stride = dimensions.t_stride = 0
-        for axis in dimensions.raw_order:
-            if axis == "Z":
-                dimensions.z_stride = axis_stride
-                axis_stride *= dimensions.z_count
-            elif axis == "T":
-                dimensions.t_stride = axis_stride
-                axis_stride *= dimensions.t_count
-            elif axis == "S":
-                dimensions.stage_stride = axis_stride
-                axis_stride *= dimensions.stage_count
-        dimensions.dimension_order = tuple(
-            axis
-            for axis in dimensions.raw_order
-            if axis in ("X", "Y", "Z", "T", "S")
-        )
-    else:
-        dims = timing.metadata.get("dimensions") or []
-        for dimension in dims:
-            try:
-                dimensions.dimensions_by_id.setdefault(
-                    int(dimension.get("DimID", 0)), dimension
-                )
-            except ValueError:
-                continue
-        x_dimension = dimensions.dimensions_by_id.get(1, {})
-        y_dimension = dimensions.dimensions_by_id.get(2, {})
-        dimensions.width = int(x_dimension.get("NumberOfElements", 512))
-        dimensions.height = int(y_dimension.get("NumberOfElements", 512))
-        dimensions.spatial_sources = tuple(
-            dimension_calibration(
-                axis, dimensions.dimensions_by_id.get(identifier, {})
-            )
-            for axis, identifier in (("x", 1), ("y", 2), ("z", 3))
-        )
-        dimensions.pixel_x = dimensions.spatial_sources[0]["spacingMetres"]
-        dimensions.pixel_y = dimensions.spatial_sources[1]["spacingMetres"]
-        z_dimension = dimensions.dimensions_by_id.get(3, {})
-        t_dimension = dimensions.dimensions_by_id.get(4, {})
-        stage_dimension = dimensions.dimensions_by_id.get(10, {})
-        dimensions.stage_count = max(
-            1, int(stage_dimension.get("NumberOfElements", 1))
-        )
-        dimensions.z_count = max(
-            1, int(z_dimension.get("NumberOfElements", 1))
-        )
-        dimensions.t_count = max(
-            1, int(t_dimension.get("NumberOfElements", 1))
-        )
-        image_plane_bytes = dimensions.width * dimensions.height * 4
-        dimensions.z_stride = (
-            int(z_dimension.get("BytesInc", 0)) // image_plane_bytes
-            if dimensions.z_count > 1 and image_plane_bytes
-            else 0
-        )
-        dimensions.t_stride = (
-            int(t_dimension.get("BytesInc", 0)) // image_plane_bytes
-            if dimensions.t_count > 1 and image_plane_bytes
-            else 0
-        )
-        dimensions.stage_stride = (
-            int(stage_dimension.get("BytesInc", 0)) // image_plane_bytes
-            if dimensions.stage_count > 1 and image_plane_bytes
-            else 0
-        )
-        varying = [
-            (stride, axis)
-            for stride, axis, count in (
-                (dimensions.z_stride, "Z", dimensions.z_count),
-                (dimensions.t_stride, "T", dimensions.t_count),
-                (dimensions.stage_stride, "S", dimensions.stage_count),
-            )
-            if count > 1
-        ]
-        dimensions.dimension_order = ("X", "Y") + tuple(
-            (axis for _stride, axis in sorted(varying))
-        )
-        # Byte strides include interleaved detector channels; logical
-        # plane strides enumerate only T/Z/stage coordinates.
-        logical_stride = 1
-        for _byte_stride, axis in sorted(varying):
-            if axis == "Z":
-                dimensions.z_stride = logical_stride
-                logical_stride *= dimensions.z_count
-            elif axis == "T":
-                dimensions.t_stride = logical_stride
-                logical_stride *= dimensions.t_count
-            else:
-                dimensions.stage_stride = logical_stride
-                logical_stride *= dimensions.stage_count
-    return dimensions
-
-
-def _following_block(
-    candidates: list[lif.MemoryBlock], start: int, stop: int
-) -> lif.MemoryBlock | None:
-    """Compute following."""
-    choices = [
-        item for item in candidates if start < item.record_offset < stop
+        if name and name not in ("Project", "FLIM Compressed", "FLIM")
     ]
-    return (
-        min(choices, key=lambda item: item.record_offset) if choices else None
+    acquisition = (
+        element_fragment(index.xml, owners[-1][1]) if owners else None
     )
+    element = parse_element(context + "</Element>")
+    return _BlockTiming(
+        context,
+        element,
+        index.formats[block.memory_id],
+        scope.path,
+        owners[-1][0] if owners else index.source.stem,
+        owners[-2][0] if len(owners) > 1 else None,
+        _last_text("<TimeIndex>([^<]+)</TimeIndex>", context),
+        _last_text("<ZIndex>([^<]+)</ZIndex>", context),
+        acquisition,
+        local_timing(element, context, acquisition),
+    )
+
+
+def _companion(
+    index: _CatalogueIndex,
+    block: lif.MemoryBlock,
+    role: str,
+    element: ET.Element,
+    context: str,
+) -> lif.MemoryBlock | None:
+    groups = {
+        "Intensity": index.intensities,
+        "LineOffsets": index.line_offset_blocks,
+        "FrameOffsets": index.frame_offset_blocks,
+    }
+    owner = index.scopes[block.memory_id].ancestry
+    siblings = [
+        (item, index.scopes[item.memory_id].ancestry[:-1])
+        for item in groups[role]
+    ]
+    if reference := companion_reference(element, context, role):
+        for item, parent in siblings:
+            if item.memory_id == reference and parent in (owner, owner[:-1]):
+                return item
+        raise ValueError(f"{role} reference {reference!r} has no owned block")
+    choices = [item for item, parent in siblings if parent == owner]
+    if not choices and len(owner) > 1:
+        shared = [item for item, parent in siblings if parent == owner[:-1]]
+        if shared:
+            peers = sum(
+                index.scopes[memory_id].ancestry[:-1] == owner[:-1]
+                for memory_id in index.formats
+            )
+            if peers == 1:
+                choices = shared
+            elif role != "Intensity":
+                raise ValueError(
+                    f"Ambiguous {role} ownership among FLIM blocks"
+                )
+    if len(choices) > 1:
+        raise ValueError(f"Ambiguous {role} ownership for {block.memory_id}")
+    return choices[0] if choices else None
 
 
 def _block_layout(
     index: _CatalogueIndex,
     block: lif.MemoryBlock,
-    next_flim_offset: int,
     timing: _BlockTiming,
-    dimensions: _DimensionInfo,
+    dimensions: DimensionInfo,
+    intensity: lif.MemoryBlock | None,
 ) -> _BlockLayout:
     """Resolve line boundaries and repetitions before constructing
     detectors.
     """
     layout = _BlockLayout()
-    layout.intensity = _following_block(
-        index.intensities, block.record_offset, next_flim_offset
-    )
+    layout.intensity = intensity
     layout.frame_text = _last_text(
         "<FrameRepetitions>([^<]+)</FrameRepetitions>", timing.element_context
     )
@@ -471,15 +341,24 @@ def _block_layout(
     layout.line_offsets = layout.frame_offsets = None
     layout.plane_row_starts = ()
     if timing.storage_format == "lmsraw":
-        layout.line_offsets = _following_block(
-            index.line_offset_blocks, block.record_offset, next_flim_offset
+        layout.line_offsets = _companion(
+            index, block, "LineOffsets", timing.element, timing.element_context
         )
-        layout.frame_offsets = _following_block(
-            index.frame_offset_blocks, block.record_offset, next_flim_offset
+        layout.frame_offsets = _companion(
+            index,
+            block,
+            "FrameOffsets",
+            timing.element,
+            timing.element_context,
         )
-        layout.decoded_rows, _unused = _parse_offset_table(
-            index.data, layout.line_offsets, block.declared_size
-        )
+        try:
+            layout.decoded_rows, layout.line_offset_flags = (
+                _parse_offset_table(
+                    index.data, layout.line_offsets, block.declared_size
+                )
+            )
+        except ValueError as error:
+            layout.index_issue = str(error)
         layout.encoded_bytes = block.declared_size
         layout.plane_row_starts = _parse_frame_row_starts(
             index.data,
@@ -488,6 +367,10 @@ def _block_layout(
             layout.decoded_rows,
         )
     else:
+        if block.declared_size < 64:
+            raise ValueError(
+                "Damaged compressed acquisition header: truncated"
+            )
         container_header = struct.unpack_from(
             "<8Q", index.data, block.data_start
         )
@@ -507,14 +390,19 @@ def _block_layout(
     if layout.decoded_rows == 0:
         layout.dimension_status = "empty"
     layout.frame_count = dimensions.plane_count if layout.decoded_rows else 0
-    channel_meta = timing.metadata.get("channel") or {}
+    layout.intensity_context = index.context(intensity) if intensity else ""
+    channels = re.findall(
+        r"<ChannelDescription\b([^>]*)>",
+        timing.element_context + layout.intensity_context,
+    )
+    channel_meta = lif.parse_attrs(channels[0]) if channels else {}
     layout.default_channel = (
         channel_meta.get("NameOfMeasuredQuantity")
         or channel_meta.get("Name")
         or None
     )
     layout.default_detector = _last_text(
-        "<DetectorName>([^<]+)</DetectorName>", timing.timing_context
+        "<DetectorName>([^<]+)</DetectorName>", timing.element_context
     )
     layout.raw_channels = _raw_channels(timing.element_context)
     layout.channel_count = max(
@@ -532,11 +420,6 @@ def _block_layout(
                 "color": layout.default_channel,
             }
         ]
-    layout.intensity_context = (
-        _element_context(index.xml, layout.intensity.memory_id)
-        if layout.intensity
-        else ""
-    )
     layout.intensity_channels = [
         lif.parse_attrs(match.group(1))
         for match in re.finditer(
@@ -547,11 +430,48 @@ def _block_layout(
     return layout
 
 
+def _intensity_summary(
+    dataset: DatasetInfo, data: mmap.mmap, layout: _BlockLayout
+) -> DatasetInfo:
+    """Build the linked preview from the applicable plane layout."""
+    start, end = dataset.intensity_start, dataset.intensity_end
+    if (
+        (dataset.sequence_count > 1 or dataset.stage_count > 1)
+        and layout.intensity is not None
+        and start is not None
+    ):
+        return scope_intensity(
+            dataset, data, layout.intensity, layout.intensity_context, _preview
+        )
+    if start is not None and end is not None:
+        movie = np.frombuffer(
+            data, dtype="<f4", count=(end - start) // 4, offset=start
+        ).reshape(-1, dataset.height, dataset.width)
+        if np.all(np.isfinite(movie)) and np.all(movie >= 0):
+            return replace(
+                dataset,
+                total_photons=int(np.rint(movie).astype(np.uint64).sum()),
+                thumbnail=_preview(movie.sum(axis=0, dtype=np.float64)),
+            )
+    for load in (float16_preview, float32_preview):
+        preview = load(
+            data,
+            layout.intensity,
+            layout.intensity_context,
+            dataset.width,
+            dataset.height,
+            dataset.channel_index,
+        )
+        if preview is not None:
+            return replace(dataset, thumbnail=_preview(preview))
+    return dataset
+
+
 def _channel_dataset(
     index: _CatalogueIndex,
     block: lif.MemoryBlock,
     timing: _BlockTiming,
-    dimensions: _DimensionInfo,
+    dimensions: DimensionInfo,
     layout: _BlockLayout,
     channel_index: int,
 ) -> DatasetInfo:
@@ -594,45 +514,6 @@ def _channel_dataset(
         and (intensity_end > layout.intensity.data_end)
     ):
         intensity_start = intensity_end = None
-    total, thumbnail = (None, None)
-    if intensity_start is not None:
-        movie = np.frombuffer(
-            index.data,
-            dtype="<f4",
-            count=dimensions.plane_count
-            * dimensions.width
-            * dimensions.height,
-            offset=intensity_start,
-        ).reshape(
-            dimensions.plane_count,
-            dimensions.height,
-            dimensions.width,
-        )
-        if np.all(np.isfinite(movie)) and np.all(movie >= 0):
-            summed = movie.sum(axis=0, dtype=np.float64)
-            total = int(np.rint(movie).astype(np.uint64).sum())
-            thumbnail = _preview(summed)
-        del movie
-    if thumbnail is None:
-        preview = float16_preview(
-            index.data,
-            layout.intensity,
-            layout.intensity_context,
-            dimensions.width,
-            dimensions.height,
-            channel_index,
-        )
-        if preview is None:
-            preview = float32_preview(
-                index.data,
-                layout.intensity,
-                layout.intensity_context,
-                dimensions.width,
-                dimensions.height,
-                channel_index,
-            )
-        if preview is not None:
-            thumbnail = _preview(preview)
     dataset = DatasetInfo(
         source=index.source,
         memory_id=block.memory_id,
@@ -647,13 +528,13 @@ def _channel_dataset(
         else None,
         intensity_start=intensity_start,
         intensity_end=intensity_end,
-        total_photons=total,
-        thumbnail=thumbnail,
+        total_photons=None,
+        thumbnail=None,
         pixel_size_x_m=dimensions.pixel_x,
         pixel_size_y_m=dimensions.pixel_y,
         spatial_sources=dimensions.spatial_sources,
-        clock_period_s=timing.clock_period,
-        laser_frequency_hz=timing.laser_frequency,
+        clock_period_s=timing.calibration.clock.value,
+        laser_frequency_hz=timing.calibration.laser_frequency.value,
         acquisition_name=timing.acquisition,
         series_name=timing.series,
         channel_name=str(channel_record.get("color") or layout.default_channel)
@@ -703,6 +584,8 @@ def _channel_dataset(
         sequence_count=channel_record.get("sequence_count", 1),
         local_detector_index=channel_record.get("detector_index"),
         sequence_detector_count=channel_record.get("detector_count"),
+        source_acquisition_xml=timing.acquisition_xml,
+        acquisition_timing=timing.calibration,
     )
     if timing.storage_format == "compressed":
         dataset = attach_detector_metadata(dataset, timing.element_context)
@@ -724,15 +607,21 @@ def _channel_dataset(
             dimensions.raw_order,
             index.data,
             layout.frame_offsets,
+            layout.intensity,
+            layout.intensity_context,
         )
         if timing.storage_format == "lmsraw"
         else dataset
     )
-    dataset = attach_mosaic(
-        dataset,
-        acquisition_context(index.xml, dataset),
-        timing.element_context,
-    )
+    if dataset.stage_count > 1:
+        dataset = attach_mosaic(dataset, timing.element_context)
+    index_issue = _layout_index_issue(dataset, layout)
+    if index_issue is not None:
+        dataset = replace(
+            dataset,
+            repetition_storage_model="unresolved",
+            dimension_status=index_issue,
+        )
     if timing.storage_format == "compressed":
         error = compressed_index_error(index.data, block)
         if error is not None:
@@ -741,13 +630,7 @@ def _channel_dataset(
                 repetition_storage_model="unresolved",
                 dimension_status=error,
             )
-    dataset = scope_intensity(
-        dataset,
-        index.data,
-        layout.intensity,
-        layout.intensity_context,
-        _preview,
-    )
+    dataset = _intensity_summary(dataset, index.data, layout)
     return attach_recorded_prefix(
         dataset,
         index.data,
@@ -757,47 +640,245 @@ def _channel_dataset(
     )
 
 
+def _layout_index_issue(
+    dataset: DatasetInfo, layout: _BlockLayout
+) -> str | None:
+    if layout.index_issue:
+        return layout.index_issue
+    if (
+        layout.frame_offsets is not None
+        and dataset.sequence_count == 1
+        and not dataset.plane_row_starts
+    ):
+        return "Damaged or unsupported LMSRAW FrameOffsets table"
+    if dataset.storage_format == "lmsraw":
+        return line_header_error(
+            layout.line_offset_flags, dataset.detector_data_type
+        ) or raw_format_error(dataset)
+    return None
+
+
+_RAW_CANDIDATE = "undeclared LMSRAW candidate"
+
+
+def _undeclared_raw_error(
+    index: _CatalogueIndex, block: lif.MemoryBlock
+) -> str | None:
+    """Verify owned indexes and word alignment for undeclared LMSRAW."""
+    try:
+        context = index.context(block)
+        element = parse_element(context + "</Element>")
+        lines = _companion(index, block, "LineOffsets", element, context)
+        rows, flags = _parse_offset_table(
+            index.data, lines, block.declared_size
+        )
+        raw = raw_sequence_root(context)
+        assert raw is not None
+        detector_types = {
+            detector.findtext("DataType", "").strip()
+            for detector in raw.findall(
+                "Sequence/SequenceItem/Detectors/Detectors"
+            )
+        }
+        detector_type = (
+            next(iter(detector_types)) if len(detector_types) == 1 else None
+        )
+        if issue := line_header_error(flags, detector_type):
+            return issue
+        assert lines is not None
+        stored = np.frombuffer(
+            index.data,
+            dtype="<u8",
+            count=2 * rows,
+            offset=lines.data_start + 40,
+        ).reshape(rows, 2)
+        validated_line_ends(stored, block.declared_size)
+        values = raw_dimensions(raw)
+        if not {"X", "Y"} <= values.keys():
+            return "Undeclared LMSRAW raster dimensions are incomplete"
+        slots = prod(values.get(axis, 1) for axis in "TZS") * max(
+            1, len(sequence_indices(context))
+        )
+        frames = _companion(index, block, "FrameOffsets", element, context)
+        if (slots > 1 or frames is not None) and not _parse_frame_row_starts(
+            index.data, frames, slots, rows
+        ):
+            return "Missing or invalid LMSRAW FrameOffsets table"
+    except (ValueError, RuntimeError, OverflowError, struct.error) as error:
+        return str(error)
+    return None
+
+
 def _catalogue_groups(
     source: Path,
     data: mmap.mmap,
     xml: str,
     blocks: list[lif.MemoryBlock],
-    element_paths: dict[str, tuple[str, ...]],
+    scopes: dict[str, ElementScope],
 ) -> tuple[_CatalogueIndex, list[lif.MemoryBlock]]:
-    """Group linked intensity and line-index blocks before detector
-    cataloguing.
-    """
-    names = {
-        block.memory_id: lif.block_metadata(xml, block.memory_id)
-        .get("element", {})
-        .get("Name")
-        for block in blocks
+    """Recognize FLIM storage and index companions by XML ownership."""
+    roles: dict[str, list[lif.MemoryBlock]] = {
+        name: [] for name in ("Intensity", "LineOffsets", "FrameOffsets")
     }
-    flim_blocks = [
-        block
-        for block in blocks
-        if names.get(block.memory_id) in ("FLIM Compressed", "FLIM")
-    ]
-    intensities = [
-        block for block in blocks if names.get(block.memory_id) == "Intensity"
-    ]
-    line_offset_blocks = [
-        block
-        for block in blocks
-        if names.get(block.memory_id) == "LineOffsets"
-    ]
-    frame_offset_blocks = [
-        block
-        for block in blocks
-        if names.get(block.memory_id) == "FrameOffsets"
-    ]
+    formats = {}
+    flim_blocks = []
+    for block in blocks:
+        scope = scopes.get(block.memory_id)
+        if scope is None:
+            continue
+        name = scope.path[-1]
+        if name in roles:
+            roles[name].append(block)
+            continue
+        storage = _flim_format(data, block, name, scope.context(xml))
+        if storage is not None:
+            formats[block.memory_id] = storage
+            flim_blocks.append(block)
     index = _CatalogueIndex(
         source,
         data,
         xml,
-        element_paths,
-        intensities,
-        line_offset_blocks,
-        frame_offset_blocks,
+        scopes,
+        formats,
+        roles["Intensity"],
+        roles["LineOffsets"],
+        roles["FrameOffsets"],
     )
-    return (index, flim_blocks)
+    classified = formats.copy()
+    for block in flim_blocks:
+        if formats[block.memory_id] != _RAW_CANDIDATE:
+            continue
+        error = _undeclared_raw_error(index, block)
+        if error is None:
+            classified[block.memory_id] = "lmsraw"
+        elif scopes[block.memory_id].path[-1] == "FLIM":
+            classified[block.memory_id] = (
+                f"Undeclared LMSRAW could not be verified: {error}"
+            )
+        else:
+            del classified[block.memory_id]
+    return replace(index, formats=classified), [
+        block for block in flim_blocks if block.memory_id in classified
+    ]
+
+
+def _flim_format(
+    data: mmap.mmap, block: lif.MemoryBlock, name: str, context: str
+) -> str | None:
+    raw = raw_sequence_root(context)
+    declaration = raw.findtext("Format", "").strip() if raw is not None else ""
+    if declaration in ("LMSRAW", "LMSCOMPRESSED"):
+        return "lmsraw" if declaration == "LMSRAW" else "compressed"
+    conventional_name = name in ("FLIM", "FLIM Compressed")
+    if not declaration and has_compressed_signature(data, block):
+        return "compressed"
+    if not declaration and raw is not None:
+        detectors = raw.findall("Sequence/SequenceItem/Detectors/Detectors")
+        if detectors and all(
+            detector.findtext("DataType", "").strip() in LMSRAW_DETECTOR_TYPES
+            for detector in detectors
+        ):
+            return _RAW_CANDIDATE
+    if not conventional_name:
+        return None
+    if declaration:
+        return f"Unsupported FLIM storage format {declaration!r}"
+    return (
+        "compressed"
+        if name == "FLIM Compressed"
+        else "Unsupported FLIM storage: no recognised format or container"
+    )
+
+
+def _failed_dataset(
+    index: _CatalogueIndex,
+    block: lif.MemoryBlock,
+    timing: _BlockTiming,
+    reason: Exception,
+    channel: int = 0,
+) -> DatasetInfo:
+    """Keep the acquisition diagnostic without assigning a raster."""
+    return DatasetInfo(
+        source=index.source,
+        memory_id=block.memory_id,
+        block_start=block.data_start,
+        block_end=block.data_end,
+        compressed_bytes=block.declared_size,
+        width=0,
+        height=0,
+        decoded_rows=0,
+        intensity_memory_id=None,
+        intensity_start=None,
+        intensity_end=None,
+        total_photons=None,
+        thumbnail=None,
+        pixel_size_x_m=None,
+        pixel_size_y_m=None,
+        clock_period_s=None,
+        laser_frequency_hz=None,
+        acquisition_name=timing.acquisition,
+        series_name=timing.series,
+        element_path=timing.path_names,
+        channel_index=channel,
+        storage_format=timing.storage_format,
+        frame_count=0,
+        repetition_storage_model="unresolved",
+        dimension_status=f"{block.memory_id}: {reason}",
+    )
+
+
+_CATALOGUE_ERRORS = (
+    ValueError,
+    KeyError,
+    OverflowError,
+    struct.error,
+    ET.ParseError,
+)
+
+
+def catalogue_block(
+    index: _CatalogueIndex, block: lif.MemoryBlock
+) -> list[DatasetInfo]:
+    """Index one bounded payload and keep its diagnostic on failure."""
+    timing = _block_timing(index, block)
+    try:
+        if timing.storage_format not in ("compressed", "lmsraw"):
+            raise ValueError(timing.storage_format)
+        intensity = _companion(
+            index, block, "Intensity", timing.element, timing.element_context
+        )
+        reference = reference_dimensions(
+            index.context(intensity) if intensity else "", intensity
+        )
+        dimensions = block_dimensions(
+            timing.storage_format, timing.element_context, reference
+        )
+        incompatible_intensity = bool(reference) and (
+            int(reference[1]["NumberOfElements"]) != dimensions.width
+            or int(reference[2]["NumberOfElements"]) != dimensions.height
+        )
+        if incompatible_intensity:
+            intensity = None
+        layout = _block_layout(index, block, timing, dimensions, intensity)
+    except _CATALOGUE_ERRORS as error:
+        return [_failed_dataset(index, block, timing, error)]
+    datasets = []
+    for channel in range(layout.channel_count):
+        try:
+            dataset = _channel_dataset(
+                index, block, timing, dimensions, layout, channel
+            )
+            if incompatible_intensity:
+                dataset = replace(
+                    dataset,
+                    dimension_status=(
+                        f"{dataset.dimension_status} | "
+                        "Linked intensity and photon rasters differ"
+                    ),
+                )
+            datasets.append(dataset)
+        except _CATALOGUE_ERRORS as error:
+            datasets.append(
+                _failed_dataset(index, block, timing, error, channel)
+            )
+    return datasets

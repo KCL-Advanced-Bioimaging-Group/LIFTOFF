@@ -14,8 +14,8 @@
 
 namespace {
 
-constexpr uint32_t API_VERSION = 6;
-constexpr const char* VERSION = "3.3.1";
+constexpr uint32_t API_VERSION = 7;
+constexpr const char* VERSION = "3.3.2";
 constexpr uint8_t CODE_ORDER[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5,
                                     11, 4, 12, 3, 13, 2, 14, 1, 15};
 
@@ -324,6 +324,8 @@ int leica_decode_row_range(void* decoder_context,
         std::atomic<uint32_t> completed{0};
         std::atomic<uint64_t> photons{0}, overflows{0};
         std::atomic<bool> failed{false};
+        std::atomic<uint32_t> invalid_row{UINT32_MAX};
+        uint64_t invalid_x = 0;
         std::vector<std::mutex> row_mutexes(height);
         std::mutex error_mutex;
         std::string worker_error;
@@ -335,8 +337,10 @@ int leica_decode_row_range(void* decoder_context,
                 const size_t relative = next_job.fetch_add(1);
                 if (relative >= row_count) break;
                 const RowJob& job = prepared->jobs[first_row + relative];
+                if (job.line >= invalid_row.load(std::memory_order_relaxed)) break;
                 std::fill(row_counts.begin(), row_counts.end(), 0u);
-                uint32_t x = 0, arrival = 0;
+                uint64_t x = 0;
+                uint32_t arrival = 0;
                 uint8_t marker = 0, high = 0;
                 bool first = true, pending_high = false;
                 uint64_t local_photons = 0, local_overflow = 0;
@@ -362,7 +366,17 @@ int leica_decode_row_range(void* decoder_context,
                             pending_high = false;
                             arrival = first ? delta : arrival + delta;
                             first = false;
-                            if (x < width && (event_flag_mask & marker_bit(marker))) {
+                            if (event_flag_mask & marker_bit(marker)) {
+                                if (x >= width) {
+                                    // Let earlier rows finish so parallel decoding reports
+                                    // the same first invalid photon as sequential decoding.
+                                    std::lock_guard<std::mutex> lock(error_mutex);
+                                    if (job.line < invalid_row.load(std::memory_order_relaxed)) {
+                                        invalid_x = x;
+                                        invalid_row.store(job.line);
+                                    }
+                                    return;
+                                }
                                 if (arrival_bins && (arrival >= arrival_bins_count || arrival_bins[arrival] < 0)) {
                                     ++local_overflow;
                                     continue;
@@ -370,7 +384,7 @@ int leica_decode_row_range(void* decoder_context,
                                 const uint32_t bin = arrival_bins ? static_cast<uint32_t>(arrival_bins[arrival]) : std::min(
                                     bins - 1, uint32_t(uint64_t(arrival) * bins / period_bins));
                                 if (bin >= bins) throw std::runtime_error("invalid calibrated bin mapping");
-                                ++row_counts[size_t(bin) * width + x];
+                                ++row_counts[size_t(bin) * width + static_cast<size_t>(x)];
                                 ++local_photons;
                                 if (!arrival_bins && arrival >= period_bins) ++local_overflow;
                             }
@@ -412,7 +426,8 @@ int leica_decode_row_range(void* decoder_context,
         workers.reserve(workers_count);
         for (uint32_t i = 0; i < workers_count; ++i) workers.emplace_back(worker);
         uint32_t reported = UINT32_MAX;
-        while (completed.load(std::memory_order_acquire) < row_count && !failed.load()) {
+        while (completed.load(std::memory_order_acquire) < row_count &&
+               !failed.load() && invalid_row.load() == UINT32_MAX) {
             const uint32_t current = completed.load(std::memory_order_acquire);
             if (progress && current != reported) {
                 progress(current, row_count, progress_data); reported = current;
@@ -425,6 +440,11 @@ int leica_decode_row_range(void* decoder_context,
         if (progress) progress(completed.load(), row_count, progress_data);
         if (failed.load())
             throw std::runtime_error(worker_error.empty() ? "native worker failed" : worker_error);
+        if (invalid_row.load() != UINT32_MAX) {
+            result->invalid_photon_row = invalid_row.load();
+            result->invalid_photon_x = invalid_x;
+            return LEICA_INVALID_PHOTON_COORDINATE;
+        }
 
         result->width = width; result->height = height; result->time_bins = bins;
         result->decoded_rows = completed.load(); result->photon_count = photons.load();
@@ -456,183 +476,17 @@ int leica_decode_histogram(const uint8_t* block, uint64_t block_size,
                            uint32_t error_capacity) {
     const auto started = std::chrono::steady_clock::now();
     try {
-        if (!block || !output_cube || !result) throw std::runtime_error("null required pointer");
-        if (block_size < 64) throw std::runtime_error("compressed block is shorter than its header");
-        if (!width || !height || !bins || !period_bins || !line_repetitions)
-            throw std::runtime_error("zero dimension, period, or repetition count");
-        if (event_flag_mask == 0)
-            throw std::runtime_error("invalid compressed event flag mask");
-        if (row_model > 1) throw std::runtime_error("unknown repetition row model");
-        const uint64_t cells = uint64_t(width) * height * bins;
-        if (cells > UINT64_MAX / sizeof(uint32_t) || output_bytes < cells * sizeof(uint32_t))
-            throw std::runtime_error("output cube is too small");
-
-        const uint64_t stream_start = read_u64(block + 8);
-        const uint64_t stream_size = read_u64(block + 16);
-        const uint64_t table_size = read_u64(block + 24);
-        const uint64_t expected_rows = read_u64(block + 40);
-        if (stream_start > block_size || stream_size > block_size - stream_start)
-            throw std::runtime_error("compressed stream range is invalid");
-        const uint64_t table_start = stream_start + stream_size;
-        if (table_start > block_size || table_size > block_size - table_start || table_size % 4)
-            throw std::runtime_error("descriptor table range is invalid");
-
-        auto* output = static_cast<uint32_t*>(output_cube);
-        std::fill(output, output + cells, 0u);
-        const uint8_t* stream = block + stream_start;
-        const uint8_t* table_data = block + table_start;
-        const size_t descriptor_count = static_cast<size_t>(table_size / 4);
-        std::vector<uint32_t> lengths(descriptor_count), flags(descriptor_count);
-        for (size_t i = 0; i < descriptor_count; ++i) {
-            const uint32_t value = read_u32(table_data + i * 4);
-            lengths[i] = value & 0x3fffffffu;
-            flags[i] = (value >> 16) & 0xc000u;
-        }
-
-        std::vector<RowJob> jobs;
-        jobs.reserve(static_cast<size_t>(expected_rows));
-        uint64_t cursor = 0;
-        uint32_t line = 0;
-        for (size_t base = 0, group = 0; base < descriptor_count; ++group) {
-            if (flags[base] != 0) throw std::runtime_error("descriptor group starts with a nonzero flag");
-            size_t next = base + 1;
-            while (next < descriptor_count && flags[next] != 0) ++next;
-            if (next - base < 3) throw std::runtime_error("descriptor group has no row payload");
-            uint64_t group_bits = 0;
-            for (size_t i = base; i < next; ++i) group_bits += lengths[i];
-            if (cursor + group_bits > stream_size * 8) throw std::runtime_error("descriptor bits exceed stream");
-            BitReader reader(stream, stream_size, cursor, cursor + group_bits);
-            reader.read(8); reader.read(8); // zlib wrapper bytes
-            reader.read(1);
-            if (reader.read(2) != 2) throw std::runtime_error("expected dynamic Huffman block");
-            auto literals = std::make_shared<HuffmanTable>(read_dynamic_literal_table(reader));
-            const uint64_t header_bits = reader.position() - cursor - 16;
-            if (header_bits != lengths[base + 1]) throw std::runtime_error("dynamic header length mismatch");
-            if (flags[base] != 0 || flags[base + 1] != 0xc000u)
-                throw std::runtime_error("unexpected descriptor control flags");
-            uint64_t row_start = reader.position();
-            for (size_t rel = base + 2; rel < next; ++rel) {
-                const uint64_t row_end = row_start + lengths[rel];
-                jobs.push_back(RowJob{line++, row_start, row_end, literals});
-                row_start = row_end;
-            }
-            if (row_start != cursor + group_bits) throw std::runtime_error("group bit accounting mismatch");
-            cursor += group_bits;
-            base = next;
-        }
-        if (jobs.size() != expected_rows) throw std::runtime_error("decoded row count differs from block header");
-
-        const uint32_t workers_count = std::max(1u, std::min(thread_count ? thread_count : leica_recommended_threads(),
-                                                             static_cast<uint32_t>(jobs.size())));
-        std::vector<std::mutex> row_mutexes(height);
-        std::atomic<size_t> next_job{0};
-        std::atomic<uint32_t> completed{0};
-        std::atomic<uint64_t> photons{0}, overflows{0};
-        std::atomic<bool> failed{false};
-        std::mutex error_mutex;
-        std::string worker_error;
-
-        auto worker = [&]() {
-            std::vector<uint32_t> row_counts(size_t(bins) * width);
-            while (!failed.load(std::memory_order_relaxed)) {
-                if (cancel && *cancel) break;
-                const size_t index = next_job.fetch_add(1);
-                if (index >= jobs.size()) break;
-                const RowJob& job = jobs[index];
-                std::fill(row_counts.begin(), row_counts.end(), 0u);
-                uint32_t x = 0, arrival = 0;
-                uint8_t marker = 0, high = 0;
-                bool first = true, pending_high = false;
-                uint64_t local_photons = 0, local_overflow = 0;
-                try {
-                    BitReader reader(stream, stream_size, job.start_bit, job.end_bit);
-                    while (reader.position() < reader.limit()) {
-                        const int decoded = decode_symbol(reader, *job.literals);
-                        if (decoded == 256) continue;
-                        if (decoded < 0 || decoded > 255)
-                            throw std::runtime_error("row contains length symbol");
-                        const uint8_t token = static_cast<uint8_t>(decoded);
-                        if (token >= 0x81 && token <= 0x9f) {
-                            x += token & 0x1f; marker = 0; pending_high = false; continue;
-                        }
-                        if (is_class_marker(token)) {
-                            marker = token; arrival = 0; first = true; pending_high = false; continue;
-                        }
-                        if (token >= 0xc0) {
-                            high = token; pending_high = true; continue;
-                        }
-                        if (token < 0x80 && marker) {
-                            uint32_t delta = token;
-                            if (pending_high) delta |= uint32_t(high & 0x3f) << 7;
-                            pending_high = false;
-                            arrival = first ? delta : arrival + delta;
-                            first = false;
-                            if (x < width && (event_flag_mask & marker_bit(marker))) {
-                                if (arrival_bins && (arrival >= arrival_bins_count || arrival_bins[arrival] < 0)) {
-                                    ++local_overflow;
-                                    continue;
-                                }
-                                const uint32_t bin = arrival_bins ? static_cast<uint32_t>(arrival_bins[arrival]) : std::min(
-                                    bins - 1, uint32_t(uint64_t(arrival) * bins / period_bins));
-                                if (bin >= bins) throw std::runtime_error("invalid calibrated bin mapping");
-                                ++row_counts[size_t(bin) * width + x];
-                                ++local_photons;
-                                if (!arrival_bins && arrival >= period_bins) ++local_overflow;
-                            }
-                            continue;
-                        }
-                        marker = 0; pending_high = false;
-                    }
-                    if (reader.position() != job.end_bit) throw std::runtime_error("row did not consume exact bit length");
-                    const uint32_t y = (row_model == 1
-                        ? static_cast<uint32_t>((job.line % (uint64_t(height) * line_repetitions))
-                                                / line_repetitions)
-                        : job.line % height);
-                    {
-                        std::lock_guard<std::mutex> lock(row_mutexes[y]);
-                        for (uint32_t bin = 0; bin < bins; ++bin) {
-                            uint32_t* destination = output + (size_t(bin) * height + y) * width;
-                            const uint32_t* source = row_counts.data() + size_t(bin) * width;
-                            for (uint32_t column = 0; column < width; ++column) {
-                                if (UINT32_MAX - destination[column] < source[column])
-                                    throw std::runtime_error("uint32 histogram overflow");
-                                destination[column] += source[column];
-                            }
-                        }
-                    }
-                    photons.fetch_add(local_photons, std::memory_order_relaxed);
-                    overflows.fetch_add(local_overflow, std::memory_order_relaxed);
-                    completed.fetch_add(1, std::memory_order_release);
-                } catch (const std::exception& exc) {
-                    failed.store(true);
-                    std::lock_guard<std::mutex> lock(error_mutex);
-                    if (worker_error.empty()) worker_error = "row " + std::to_string(job.line) + ": " + exc.what();
-                }
-            }
-        };
-
-        std::vector<std::thread> workers;
-        workers.reserve(workers_count);
-        for (uint32_t i = 0; i < workers_count; ++i) workers.emplace_back(worker);
-        uint32_t reported = UINT32_MAX;
-        while (completed.load(std::memory_order_acquire) < jobs.size() && !failed.load()) {
-            const uint32_t current = completed.load(std::memory_order_acquire);
-            if (progress && current != reported) { progress(current, uint32_t(jobs.size()), progress_data); reported = current; }
-            if (cancel && *cancel) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
-            if (next_job.load() >= jobs.size() && completed.load() + workers_count >= jobs.size()) break;
-        }
-        for (auto& thread : workers) thread.join();
-        if (progress) progress(completed.load(), uint32_t(jobs.size()), progress_data);
-        if (failed.load()) throw std::runtime_error(worker_error.empty() ? "native worker failed" : worker_error);
-
-        result->width = width; result->height = height; result->time_bins = bins;
-        result->decoded_rows = completed.load(); result->photon_count = photons.load();
-        result->overflow_count = overflows.load(); result->output_bits = 32;
-        result->elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (cancel && *cancel) return 1;
-        if (completed.load() != jobs.size()) throw std::runtime_error("native workers stopped before all rows completed");
-        return 0;
+        auto prepared = prepare_block(block, block_size);
+        const int status = leica_decode_row_range(
+            prepared.get(), 0, static_cast<uint32_t>(prepared->jobs.size()),
+            width, height, bins, period_bins, arrival_bins, arrival_bins_count,
+            line_repetitions, row_model, event_flag_mask, thread_count,
+            output_cube, output_bytes, progress, progress_data, cancel,
+            result, error, error_capacity);
+        if (status >= 0)
+            result->elapsed_seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - started).count();
+        return status;
     } catch (const std::exception& exc) {
         set_error(error, error_capacity, exc.what());
         return -1;

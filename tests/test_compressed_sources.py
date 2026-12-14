@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from leica_flim_converter.catalog import scan_lif
+from leica_flim_converter import native_decoder
+from leica_flim_converter.catalog import DatasetInfo, scan_lif
+from leica_flim_converter.event_flags import COMPRESSED_MODES, RAW_MODES
 from leica_flim_converter.export_inspection import inspect_ptu, read_ics
 from leica_flim_converter.histogram import decode_histogram_cube
 from leica_flim_converter.ics_export import IcsExportOptions, export_ics_blocks
@@ -127,12 +129,66 @@ def test_compressed_pair_exports(tmp_path: Path, mask: int) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("raw_mode", "compressed_mode"),
+    tuple(zip(RAW_MODES, COMPRESSED_MODES, strict=True)),
+)
+def test_mixed_ptu_batch_translates_named_mode(
+    raw_dataset: DatasetInfo,
+    tmp_path: Path,
+    raw_mode: int,
+    compressed_mode: int,
+) -> None:
+    """Accept either format's mode IDs in a shared batch."""
+    compressed = scan_lif(mixed_compressed_lif(tmp_path / "source.lif"))[0]
+    datasets = [raw_dataset, compressed]
+    results_by_mode = [
+        export_ptu_blocks(
+            datasets,
+            tmp_path / str(mask),
+            PtuExportOptions(
+                event_flag_mask=mask,
+            ),
+        )
+        for mask in (raw_mode, compressed_mode)
+    ]
+    for actual, expected in zip(*results_by_mode, strict=True):
+        assert actual["status"] == expected["status"] == "exported"
+        assert (
+            inspect_ptu(Path(actual["path"])).record_sha256
+            == inspect_ptu(Path(expected["path"])).record_sha256
+        )
+
+
 def test_prepared_compressed_pair_identity(tmp_path: Path) -> None:
     """A prepared channel cannot silently supply a different pair."""
     first, second = scan_lif(mixed_compressed_lif(tmp_path / "mixed.lif"))
     with NativePreparedDecoder(first) as prepared:
         with pytest.raises(ValueError, match="another recorded pair"):
             decode_histogram_plane(second, 0, bins=32, prepared=prepared)
+
+
+def test_native_compressed_buffered_fallback(tmp_path, monkeypatch):
+    """A source that cannot be mapped still decodes every bin."""
+    if not native_decoder.native_decoder_info()["available"]:
+        pytest.skip("The native compressed decoder is unavailable")
+    dataset = scan_lif(mixed_compressed_lif(tmp_path / "buffered.lif"))[0]
+    grid = time_grid(dataset, None)
+    options = {"bins": grid.bins, "grid": grid}
+    expected = decode_histogram_plane(
+        dataset, 0, prefer_native=False, **options
+    )
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("Mapping unavailable for this source")
+
+    monkeypatch.setattr(native_decoder.mmap, "mmap", unavailable)
+    for cube in (
+        decode_histogram_cube(dataset, **options),
+        decode_histogram_plane(dataset, 0, **options),
+    ):
+        assert cube.backend.startswith("native")
+        np.testing.assert_array_equal(cube.counts, expected.counts)
 
 
 @pytest.mark.real_data

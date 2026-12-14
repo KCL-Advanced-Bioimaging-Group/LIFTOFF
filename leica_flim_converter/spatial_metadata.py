@@ -45,10 +45,15 @@ def raw_image_orientation(
         )
     if values == (False, False, False):
         return RecordedOrientation(transform="identity")
+    supported_types = (
+        ("PulseVersion2", "RisingEdge")
+        if dataset.storage_format == "lmsraw"
+        else ("PulseVersion2",)
+    )
     if (
         values == (True, False, True)
-        and dataset.storage_format == "lmsraw"
-        and dataset.detector_data_type == "PulseVersion2"
+        and dataset.storage_format in ("lmsraw", "compressed")
+        and dataset.detector_data_type in supported_types
         and dataset.width == dataset.height
     ):
         return RecordedOrientation(transform="rotate_90_clockwise")
@@ -116,6 +121,28 @@ def voxel_calibration(axis: str, text: str | None, scope: str) -> dict:
     }
 
 
+def reconcile_spatial_sources(preferred: dict, alternate: dict) -> dict:
+    """Use compatible Leica scales and preserve conflicting evidence."""
+    if preferred.get("quality") == "conflicting":
+        return preferred
+    if alternate.get("quality") == "conflicting":
+        return alternate
+    first = preferred.get("spacingMetres")
+    second = alternate.get("spacingMetres")
+    if first is None:
+        return alternate if second is not None else preferred
+    if second is None or math.isclose(first, second, rel_tol=1e-5):
+        return preferred
+    return {
+        **preferred,
+        "spacingMetres": None,
+        "originMetres": None,
+        "quality": "conflicting",
+        "source": "Conflicting Leica spatial calibration",
+        "sourceValues": [preferred, alternate],
+    }
+
+
 def spatial_calibration(dataset: DatasetInfo) -> dict:
     """Keep unknown axes in sample units, never fabricate metres."""
     sources = {
@@ -139,7 +166,9 @@ def spatial_calibration(dataset: DatasetInfo) -> dict:
             "unit": "m" if calibrated else "plane" if axis == "z" else "pixel",
             "scale": spacing if calibrated else 1.0,
             "status": "calibrated" if calibrated else "unavailable",
-            "quality": quality if calibrated else "unavailable",
+            "quality": quality
+            if calibrated or quality == "conflicting"
+            else "unavailable",
             "source": source.get("source"),
             "sourceOriginMetres": source.get("originMetres"),
             "originSource": source.get("originSource", source.get("source")),
