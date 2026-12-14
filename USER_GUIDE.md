@@ -1,4 +1,4 @@
-# Using Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.4
+# Using Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.5
 
 Open one or more LIF files with **Open LIF files**, drag files into the window, or add
 more files to the current session. Acquisitions are grouped under their source
@@ -159,11 +159,16 @@ coordinates in image data space. Escape exits the current navigation tool.
 Stacks in both Leica storage formats open on their first recorded plane.
 Choose **Summed overview** in the plane selector to combine recorded T/Z planes.
 For mosaics, the overview sums each tile separately.
+Supported legacy Leica SP8 recordings with LMSRAW `RisingEdge` data use the
+same preview and export controls. If a stack ended early and its recorded
+planes can be verified, the plane selector and exports use those planes.
 When physical timing is unavailable, either format can show encoded arrival
 indices. Every tile in a channel shares the same arrival-index axis and
 reflection interval, with zero counts in empty trailing bins before filtering.
 For LMSRAW, choose **First Photons** or **Single-event Photons** if the clock
 or detector dead time needed for **All Photons** is unavailable.
+Hover over **Decoder** in the status bar to see the storage format, decoder
+backend, and thread count used by the current preview.
 
 ICS and PTU dialogs share compact acquisition rows, detector/filter labels, T/Z
 menus, selection controls, and preflight status. The T/Z menu expands individual
@@ -200,10 +205,22 @@ When LAS X stores a flat position list, LIFTOFF uses verified stage
 coordinates to place the tiles in a grid. If a 2D grid cannot be
 verified, the viewer can show the tiles as individual stage positions.
 
+Tiles appear as they finish decoding. While they load, the contrast scale
+updates across all displayed tiles for each detector pair, so the same photon
+count has the same brightness within that pair. Click **Cancel** to stop
+decoding and keep the tiles already displayed. Remaining recorded cells show
+**Decoding cancelled**. A failed tile shows **Decoding error** while the
+remaining tiles continue. Hover over the status summary to see the reasons
+for any tile errors. Once loading stops, pixel inspection, ROIs, contrast, and
+reflection filtering are available on the decoded tiles.
+
 Within each tile or standalone image, supported recorded FLIM orientation
 settings align the preview, pixel inspection, ROIs and the ICS export. LIFTOFF
 reports unresolved orientation and strong disagreement with the linked Leica
 intensity image. The ICS JSON sidecar records the transform and any warning.
+When a linked Leica intensity image is available, the ICS JSON sidecar reports
+its count separately from the decoded photon count. The thumbnail can use the
+linked image, while photon-arrival graphs and ROIs use the decoded photon data.
 
 By default, one photon-arrival graph pools counts across the whole mosaic.
 Use **Separate graphs by tile**, beside **Combine all ROIs**, to show an

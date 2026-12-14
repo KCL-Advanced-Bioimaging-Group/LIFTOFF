@@ -1,10 +1,10 @@
-# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.4
+# Leica Image Files Translated into Open File Formats (LIFTOFF) 3.2.5
 
 Self-contained Windows application.
 
 ## Start the application
 
-Double-click **LIFTOFF_App_3.2.4.exe** in this folder.
+Double-click **LIFTOFF_App_3.2.5.exe** in this folder.
 
 No installation, administrator rights, Python, Qt or separate dependency
 installation is required. The application includes its Python runtime, Qt/PySide6,
@@ -47,7 +47,11 @@ the acquisition supplies that metadata. Missing metadata is shown as unavailable
 Thumbnails may use available linked intensity frames from a partial acquisition.
 
 Navigator tile scans display as a matrix, with row and column labels along the
-outer edges. Graphs initially sum all tiles for each selected recorded pair.
+outer edges. Tiles appear as they decode and share a contrast scale for each
+recorded pair. If you cancel, the displayed tiles stay available for inspection
+and remaining recorded cells show **Decoding cancelled**. If a tile shows
+**Decoding error**, LIFTOFF continues decoding the remaining tiles.
+Graphs initially sum the decoded tiles for each selected recorded pair.
 **Separate graphs by tile** switches to individual tile graphs. Scroll the
 graph area to see additional rows. Without a selected ROI or hovered pixel,
 graphs show all pixels in the relevant image or tile. Pixel hover works across
@@ -75,7 +79,7 @@ Emission labels use whole nanometres while sidecars retain source precision.
 
 ## What is included
 
-- **LIFTOFF_App_3.2.4.exe**: desktop application.
+- **LIFTOFF_App_3.2.5.exe**: desktop application.
 - **_internal/**: required runtime libraries, Qt plugins and application resources.
 - **THIRD_PARTY_LICENSES/**: license notices supplied with bundled dependencies.
 - **README.md**: quick-start and troubleshooting information.
